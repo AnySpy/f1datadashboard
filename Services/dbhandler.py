@@ -47,6 +47,12 @@ def _to_seconds(value):
     return None if pd.isna(value) else value.total_seconds()
 
 
+def _formatTeamColor(color: str | None) -> str | None:
+    if color and not color.startswith("#"):
+        return f"#{color}"
+    return color
+
+
 def calculateTotalSessionTime(session: Session) -> float:
     """_helper function to calculate the total session time based off of session flags_
 
@@ -900,9 +906,7 @@ class DBhandler:
             drivers[code] = {
                 "full_name": name,
                 "team": team,
-                "color": (
-                    f"#{color}" if color and not str(color).startswith("#") else color
-                ),
+                "color": _formatTeamColor(color),
                 "grid": grid,
                 "finish": finish,
                 "classified": classified,
@@ -938,6 +942,21 @@ class DBhandler:
                 info["positions"].insert(0, grid)
 
         return {code: info for code, info in drivers.items() if info["laps"]}
+
+    def getDriverColors(self, sessionID: int) -> dict[str, str | None]:
+        """Return each driver's team color for one session."""
+        rows = self.conn.execute(
+            """
+            SELECT driver_code, color
+            FROM drivers
+            WHERE session_id = ?
+            """,
+            (sessionID,),
+        ).fetchall()
+        return {
+            driverCode: _formatTeamColor(color)
+            for driverCode, color in rows
+        }
 
     def getKnownDrivers(self) -> dict[str, str]:
         """Returns a list of every driver that has been recorded in the database
