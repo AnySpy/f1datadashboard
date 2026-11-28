@@ -35,9 +35,10 @@ INTERPOLATED_TELEMETRY_FIELDS = (
     "distance_to_driver_ahead",
 )
 
+
 class BlockLoaderWorkerSignals(QObject):
     __allBlocksLoaded = Signal(bool)
-    
+
     @property
     def finished_signal(self):
         return self.__allBlocksLoaded
@@ -49,6 +50,7 @@ class BlockLoaderWorkerSignals(QObject):
         return self.__driverStandingsBlockLoaded
 
     __driverTelemBlockLoaded = Signal(list)
+
     @property
     def driverTelemBlockChanged(self):
         return self.__driverTelemBlockLoaded
@@ -58,6 +60,7 @@ class BlockLoaderWorkerSignals(QObject):
     @property
     def currentAvailablePlaybackChanged(self):
         return self.__currentAvailablePlaybackLoaded
+
 
 class BlockLoader(QRunnable):
     """_Object that loads the data from the db into memory_
@@ -85,21 +88,57 @@ class BlockLoader(QRunnable):
         self.lastLoadedTime: float = 0.0
         try:
             # while at least 1 data block is still loading keep running
-            while (focusDriverEndFlag != True) or (driverStandingsEndFlag != True):
+            while (not focusDriverEndFlag) or (not driverStandingsEndFlag):
                 if not driverStandingsEndFlag:
-                    lapData, self.lastLoadedLap, driverStandingsEndFlag = dbHandler.getLapsDataBlock(attributeList= ["driver", "team", "lap_number", "compound", "tyre_life", "position", "lap_start_time", "lap_end_time"], sessionID= self.sessionID, lastLoadedLap= self.lastLoadedLap )
+                    lapData, self.lastLoadedLap, driverStandingsEndFlag = (
+                        dbHandler.getLapsDataBlock(
+                            attributeList=[
+                                "driver",
+                                "team",
+                                "lap_number",
+                                "compound",
+                                "tyre_life",
+                                "position",
+                                "lap_start_time",
+                                "lap_end_time",
+                            ],
+                            sessionID=self.sessionID,
+                            lastLoadedLap=self.lastLoadedLap,
+                        )
+                    )
                     if lapData:
                         self.signals.driverStandingsBlockChanged.emit(lapData)
 
                 if not focusDriverEndFlag:
-                    driverTelem, self.lastLoadedTime, focusDriverEndFlag = dbHandler.getTelemetryDataBlock(attributeList= ["driver_code","session_time", "x_pos", "y_pos", "distance_to_driver_ahead", "gear", "throttle", "brake", "drs", "speed", "rpm"], sessionID= self.sessionID, lastLoadedTime= self.lastLoadedTime)
+                    driverTelem, self.lastLoadedTime, focusDriverEndFlag = (
+                        dbHandler.getTelemetryDataBlock(
+                            attributeList=[
+                                "driver_code",
+                                "session_time",
+                                "x_pos",
+                                "y_pos",
+                                "distance_to_driver_ahead",
+                                "gear",
+                                "throttle",
+                                "brake",
+                                "drs",
+                                "speed",
+                                "rpm",
+                            ],
+                            sessionID=self.sessionID,
+                            lastLoadedTime=self.lastLoadedTime,
+                        )
+                    )
                     if driverTelem:
                         self.signals.driverTelemBlockChanged.emit(driverTelem)
 
-                    self.signals.currentAvailablePlaybackChanged.emit(self.lastLoadedTime)
+                    self.signals.currentAvailablePlaybackChanged.emit(
+                        self.lastLoadedTime
+                    )
         finally:
             self.signals.finished_signal.emit(True)
             dbHandler.close()
+
 
 class FocusDriverVM(QObject):
     """_summary_
@@ -110,6 +149,7 @@ class FocusDriverVM(QObject):
     Returns:
         _type_: _description_
     """
+
     # signal to update main UI data
     __currentDataLoaded = Signal(list)
 
@@ -124,8 +164,9 @@ class FocusDriverVM(QObject):
     def currentFocusedDriversChanged(self):
         return self.__currentFocusedDriversLoaded
 
-
-    def __init__(self, signals: BlockLoaderWorkerSignals, playControlsVM: PlayControlsVM):
+    def __init__(
+        self, signals: BlockLoaderWorkerSignals, playControlsVM: PlayControlsVM
+    ):
         super().__init__()
         self.dbHandler = DBhandler()
         self.focusedDrivers: set[str] = set()
@@ -163,8 +204,10 @@ class FocusDriverVM(QObject):
             currentTime (float): _playbackVM's current time value_
         """
         # for each driver in self.focusedDrivers grab data from table
-        if len(self.focusedDrivers) > 0: 
-            if (currentTime < self.lastUpdateTime - self.clockLimiter) or (currentTime > (self.lastUpdateTime + self.clockLimiter)):
+        if len(self.focusedDrivers) > 0:
+            if (currentTime < self.lastUpdateTime - self.clockLimiter) or (
+                currentTime > (self.lastUpdateTime + self.clockLimiter)
+            ):
                 # if there is a notable difference in time then update currentData
                 self.updateCurrentData(currentTime= currentTime)
 
@@ -288,14 +331,15 @@ class FocusDriverVM(QObject):
             return False
         else:
             # if not in focused drivers attempt to add
-            if(len(self.focusedDrivers) == 2):
+            if len(self.focusedDrivers) == 2:
                 # set is full
                 return False
             # add driver to set
             self.focusedDrivers.add(driverToToggle)
             return True
-        
-# need to get this to update before we can update the focus driver ui 
+
+
+# need to get this to update before we can update the focus driver ui
 class DriverStandingsViewModel(QObject):
     """
         _data processing object that controls the data flow from db to view_
@@ -331,7 +375,9 @@ class DriverStandingsViewModel(QObject):
 
         self.focusDriverVM = focusDriverVM
         self.dataBlockSignals = signals
-        self.dataBlockSignals.driverStandingsBlockChanged.connect(self.__dataBlockLoaded)
+        self.dataBlockSignals.driverStandingsBlockChanged.connect(
+            self.__dataBlockLoaded
+        )
         self.dataBlockSignals.finished_signal.connect(self.printLogger)
 
         playControlsVM.updatedTime.connect(self.__onClockUpdate)
@@ -467,7 +513,9 @@ class DriverStandingsViewModel(QObject):
             key=lambda row: (
                 row.get("_is_dnf", False),
                 row.get("position") is None,
-                row.get("position") if row.get("position") is not None else float("inf"),
+                row.get("position")
+                if row.get("position") is not None
+                else float("inf"),
             )
         )
         # clear standings data
@@ -516,7 +564,7 @@ class DriverStandingsViewModel(QObject):
         """_search for current lap of leading driver based on time given_
         Args:
             time (float): _current playback time_
-        
+
         """
         for block in self.__driver_data:
             for lap in block:
@@ -539,11 +587,12 @@ class DriverStandingsViewModel(QObject):
         """
         _helper function to debug data block loader_
         """
-        print(f"data block loaded new data into session data for DriverStandingsVM, length: {sys.getsizeof(self.__driver_data)}")
+        print(
+            f"data block loaded new data into session data for DriverStandingsVM, length: {sys.getsizeof(self.__driver_data)}"
+        )
         for i in self.__driver_data:
             print(i[0])
-        #print(f"{self.__driver_data}")
-
+        # print(f"{self.__driver_data}")
 
     def __dataBlockLoaded(self, newData: list):
         """_this loads the data block into the list as a whole block not as an individual level_
@@ -576,7 +625,7 @@ class DriverStandingsViewModel(QObject):
 
     def getFocusDrivers(self) -> set:
         return self.focusDriverVM.focusedDrivers
-    
+
     def calculatePositionDifference(self, driverCode: str, currentPosition: int) -> int:
         for block in self.__driver_data:
             for row in block:
@@ -585,5 +634,4 @@ class DriverStandingsViewModel(QObject):
                     if startingPosition is not None:
                         return startingPosition - currentPosition
 
-        return 0 
-                
+        return 0
