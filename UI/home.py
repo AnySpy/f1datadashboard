@@ -296,7 +296,7 @@ class PlayControlsUI(Card):
                 margin: -4px 0;
                 border-radius: 6px;
             }}
-            QSlider::chunk {{
+            QSlider::sub-page:horizontal {{
                 background-color: {theme.primaryText};
             }}
             """
@@ -501,6 +501,7 @@ class HomePage(QWidget):
             trackStatus=self.trackStatusController,
             playControlsController=self.playControlsController,
             sessionSelectorVM=self.sessionSelectorController,
+            focusDriverVM=self.focusDriverVM,
         )
         gridLayout.addWidget(driverSimFrame, 1, 0, 3, 2)
         # create the session selector
@@ -537,9 +538,14 @@ class DriverSIM(Card):
         trackStatus: TrackStatusVM,
         playControlsController: PlayControlsVM,
         sessionSelectorVM: SessionSelectorVM,
+        focusDriverVM: FocusDriverVM,
     ):
         super().__init__()
-        self.raceSimCanvas = SimulationCanvas(sessionSelectorVM=sessionSelectorVM)
+        self.raceSimCanvas = SimulationCanvas(
+            sessionSelectorVM=sessionSelectorVM,
+            raceDataVM=focusDriverVM,
+            playControlsVM=playControlsController,
+        )
         self.raceSimCanvas.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
@@ -640,7 +646,7 @@ class DriverCard(QPushButton):
         if timeBehind is None:
             return "--"
         if isinstance(timeBehind, (int, float)):
-            return f"+{timeBehind:.3f}s"
+            return f"+{timeBehind:.2f}s"
         return str(timeBehind)
 
     @staticmethod
