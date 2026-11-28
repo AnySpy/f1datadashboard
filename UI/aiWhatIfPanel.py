@@ -16,6 +16,7 @@ from ML.strategy_what_if import (
     compare_pit_strategies,
     get_supported_compounds,
 )
+from ML.weather_strategy import get_weather_context
 
 
 class AIWhatIfPanel(QWidget):
@@ -26,6 +27,7 @@ class AIWhatIfPanel(QWidget):
         self.session_id = 0
         self.laps = None
         self.total_laps = 0
+        self.is_wet_race = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
@@ -173,11 +175,26 @@ class AIWhatIfPanel(QWidget):
         if count:
             picker.setCurrentIndex((picker.currentIndex() + direction) % count)
 
+    def _set_wet_mode(self):
+        self.compare_button.setText("Show Weather Context")
+        self.custom_pit_lap.setEnabled(False)
+        self.compound_picker.setEnabled(False)
+        self.previous_compound.setEnabled(False)
+        self.next_compound.setEnabled(False)
+
+    def _set_dry_mode(self):
+        self.compare_button.setText("Compare Strategies")
+        self.custom_pit_lap.setEnabled(True)
+        self.compound_picker.setEnabled(True)
+        self.previous_compound.setEnabled(True)
+        self.next_compound.setEnabled(True)
+
     def set_session(self, session_id):
         """Load drivers and available compounds for a race."""
         self.session_id = int(session_id or 0)
         self.laps = None
         self.total_laps = 0
+        self.is_wet_race = False
         self.compare_button.setEnabled(False)
         self.driver_picker.clear()
         self.compound_picker.clear()
@@ -188,25 +205,40 @@ class AIWhatIfPanel(QWidget):
 
         try:
             laps = load_race_laps(self.session_id)
-            compounds = get_supported_compounds(self.session_id)
-
-            if not compounds:
-                raise ValueError("No supported dry tyre compounds for this race.")
 
             self.laps = laps
             self.total_laps = int(laps["total_laps"].iloc[0])
-            drivers = sorted(laps["driver"].dropna().astype(str).unique())
+            self.is_wet_race = bool(laps.attrs.get("any_rainfall"))
 
-            self.compound_picker.addItems(list(compounds))
+            drivers = sorted(laps["driver"].dropna().astype(str).unique())
             self.driver_picker.addItems(drivers)
 
-            self.compare_button.setEnabled(bool(drivers) and self.total_laps > 2)
-            self._update_driver()
+            if self.is_wet_race:
+                self._set_wet_mode()
+                self.compare_button.setEnabled(bool(drivers))
+                self._update_driver()
+                self.results.setPlainText(
+                    "Wet or changeable race detected.\n\n"
+                    "Choose a driver and lap, then click Show Weather Context "
+                    "to view historical conditions and tyre usage.\n\n"
+                    "Precise wet-race pit time comparisons are disabled because "
+                    "the wet-weather pace model is still experimental."
+                )
+            else:
+                compounds = get_supported_compounds(self.session_id)
 
-            self.results.setPlainText(
-                "Choose a driver, current lap, pit lap and "
-                "tyres. Then click Compare Strategies."
-            )
+                if not compounds:
+                    raise ValueError("No supported dry tyre compounds for this race.")
+
+                self._set_dry_mode()
+                self.compound_picker.addItems(list(compounds))
+                self.compare_button.setEnabled(bool(drivers) and self.total_laps > 2)
+                self._update_driver()
+
+                self.results.setPlainText(
+                    "Choose a driver, current lap, pit lap and "
+                    "tyres. Then click Compare Strategies."
+                )
 
         except Exception as exc:
             self.laps = None
@@ -223,15 +255,22 @@ class AIWhatIfPanel(QWidget):
             self.compare_button.setEnabled(False)
             return
 
-        maximum = min(
-            int(rows["lap_number"].max()),
-            self.total_laps - 2,
-        )
+        if self.is_wet_race:
+            maximum = int(rows["lap_number"].max())
+        else:
+            maximum = min(
+                int(rows["lap_number"].max()),
+                self.total_laps - 2,
+            )
+
         self.current_lap.setRange(1, max(1, maximum))
         self.current_lap.setValue(min(5, max(1, maximum)))
         self._update_pit_range()
 
     def _update_pit_range(self, _value=None):
+        if self.is_wet_race:
+            return
+
         if self.total_laps < 3:
             return
 
@@ -242,8 +281,84 @@ class AIWhatIfPanel(QWidget):
             min(maximum, max(minimum, self.current_lap.value() + 8))
         )
 
+    def _show_weather_context(self):
+        context = get_weather_context(
+            session_id=self.session_id,
+            driver=self.driver_picker.currentText(),
+            current_lap=self.current_lap.value(),
+        )
+
+        observed = context.get("observed_tyres", {})
+        if observed:
+            ordered = sorted(observed.items(), key=lambda item: (-item[1], item[0]))
+            observed_text = "\n".join(
+                f"  {compound}: {count} driver(s)"
+                for compound, count in ordered
+            )
+            most_common = ordered[0][0]
+        else:
+            observed_text = "  No tyre observations available"
+            most_common = None
+
+        if not context.get("weather_available"):
+            guidance = (
+                "Historical weather data was not available close enough to this lap."
+            )
+        else:
+            rainfall = context.get("rainfall", 0)
+            if rainfall and rainfall > 0:
+                if most_common in {"INTERMEDIATE", "WET"}:
+                    guidance = (
+                        f"Historical signal: active rain was recorded and "
+                        f"{most_common} was the most common tyre choice at this lap."
+                    )
+                else:
+                    guidance = (
+                        "Historical signal: active rain was recorded, but tyre usage "
+                        "was mixed across the field."
+                    )
+            else:
+                if most_common in {"INTERMEDIATE", "WET"}:
+                    guidance = (
+                        "No active rain was recorded near this lap, but wet-weather "
+                        "tyres were still in use, so the track may have remained damp."
+                    )
+                else:
+                    guidance = (
+                        "No active rain was recorded near this lap. Conditions may "
+                        "have been drying or simply mixed."
+                    )
+
+        output = (
+            "WET RACE WEATHER CONTEXT\n"
+            f"Driver: {context['driver']}\n"
+            f"Lap: {context['lap']}\n"
+            f"Current compound: {context['current_compound']}\n\n"
+            "NEAREST WEATHER SAMPLE\n"
+            f"Track temperature: {context.get('track_temp', 'N/A')} °C\n"
+            f"Air temperature: {context.get('air_temp', 'N/A')} °C\n"
+            f"Humidity: {context.get('humidity', 'N/A')}%\n"
+            f"Rainfall flag: {context.get('rainfall', 'N/A')}\n"
+            f"Sample difference: {context.get('weather_time_difference', 'N/A')} s\n"
+            f"Conditions: {context.get('conditions', 'Unavailable')}\n\n"
+            "TYRES OBSERVED ON THIS LAP\n"
+            f"{observed_text}\n\n"
+            "HISTORICAL GUIDANCE\n"
+            f"{guidance}\n\n"
+            "NOTE\n"
+            "Wet-race strategy optimization is currently descriptive only. "
+            "Exact pit-stop time comparisons remain disabled because the "
+            "wet-weather performance model is not yet reliable enough."
+        )
+
+        self.results.setPlainText(output)
+
     def compare(self):
         try:
+            if self.is_wet_race:
+                self._show_weather_context()
+                return
+
             result = compare_pit_strategies(
                 session_id=self.session_id,
                 driver=self.driver_picker.currentText(),
