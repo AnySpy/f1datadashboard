@@ -313,8 +313,10 @@ class GraphCanvasContainer(QWidget):
             ),
             "Fuel Consumption (Telemetry)": lambda: FigureCanvasQTAgg(
                 fuel_figure_for_session(self.current_session_id, self.dbhandler)
+            ),
             "Predicted vs Actual Pit Stops": lambda: FigureCanvasQTAgg(
                 build_pit_stop_comparison_figure(self.current_session_id)[0]
+            ),
             "Predicted vs Actual Lap Times": lambda: FigureCanvasQTAgg(
                 lap_comparison_figure_for_session(self.current_session_id, self.dbhandler)
             ),
