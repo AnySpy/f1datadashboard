@@ -1,6 +1,5 @@
 import os
 import sqlite3
-import csv
 
 import fastf1
 import pandas as pd
@@ -46,6 +45,12 @@ def _to_text(value):
 
 def _to_seconds(value):
     return None if pd.isna(value) else value.total_seconds()
+
+
+def _formatTeamColor(color: str | None) -> str | None:
+    if color and not color.startswith("#"):
+        return f"#{color}"
+    return color
 
 
 def calculateTotalSessionTime(session: Session) -> float:
@@ -268,7 +273,9 @@ class DBhandler:
             )
         ]
         for table in tables:
-            existing = {r[1].casefold() for r in cur.execute(f"PRAGMA table_info({table})")}
+            existing = {
+                r[1].casefold() for r in cur.execute(f"PRAGMA table_info({table})")
+            }
             for _, name, colType, notNull, default, _ in reference.execute(
                 f"PRAGMA table_info({table})"
             ):
@@ -899,9 +906,7 @@ class DBhandler:
             drivers[code] = {
                 "full_name": name,
                 "team": team,
-                "color": (
-                    f"#{color}" if color and not str(color).startswith("#") else color
-                ),
+                "color": _formatTeamColor(color),
                 "grid": grid,
                 "finish": finish,
                 "classified": classified,
@@ -937,6 +942,21 @@ class DBhandler:
                 info["positions"].insert(0, grid)
 
         return {code: info for code, info in drivers.items() if info["laps"]}
+
+    def getDriverColors(self, sessionID: int) -> dict[str, str | None]:
+        """Return each driver's team color for one session."""
+        rows = self.conn.execute(
+            """
+            SELECT driver_code, color
+            FROM drivers
+            WHERE session_id = ?
+            """,
+            (sessionID,),
+        ).fetchall()
+        return {
+            driverCode: _formatTeamColor(color)
+            for driverCode, color in rows
+        }
 
     def getKnownDrivers(self) -> dict[str, str]:
         """Returns a list of every driver that has been recorded in the database
@@ -999,32 +1019,6 @@ class DBhandler:
         # fetchone() returns a tuple like (1,) -- return the number inside it
         return sessionID[0]
 
-    def _calculateTotalSessionTime(self, session: Session) -> float:
-        """
-        Args:
-            session_id (int): _session id of race to calculate total time_
-
-        Returns:
-            float: _returns the total race duration_
-        """
-
-        """Time | pd.Timedelta | The drivers total race time 
-        (values only given if session is ‘Race’, ‘Sprint’, ‘Sprint Shootout’ or 
-        ‘Sprint Qualifying’ >and the driver was not more than one lap behind 
-        the leader"""
-        # can I just pass the memory location so I don't have to load it again
-        # this makes a new DF
-        newSessionStatus = session.session_status
-        startFlag = newSessionStatus.loc[
-            newSessionStatus["Status"] == "Started", "Time"
-        ].iloc[0]
-        endFlag = newSessionStatus.loc[
-            newSessionStatus["Status"] == "Finished", "Time"
-        ].iloc[-1]
-        raceDuration = (endFlag - startFlag).total_seconds()
-        print(f"{session.name} total session time = {raceDuration}")
-        return raceDuration
-
     # NOTE: Flagged for Depreciation
     def _setSessionTotalTime(self):
         """
@@ -1061,6 +1055,31 @@ class DBhandler:
         # convert DF to float | just take the first value from the tuple
         sessionTime: float = sessionDF[0]
         return sessionTime
+
+    def getDriverRaceTime(self, session_id: int) -> float | None:
+        row = self.conn.execute(
+            """
+            SELECT MAX(session_time)
+            FROM live_driver_telemetry
+            WHERE session_id = ?
+            """,
+            (session_id,),
+        ).fetchone()
+        return None if row is None or row[0] is None else float(row[0])
+
+    def getRaceMarkerTimes(self, session_id: int) -> tuple[float | None, float | None]:
+        row = self.conn.execute(
+            """
+            SELECT MIN(CASE WHEN lap_number = 1 THEN lap_start_time END),
+                   MAX(lap_end_time)
+            FROM laps
+            WHERE session_id = ?
+            """,
+            (session_id,),
+        ).fetchone()
+        if row is None:
+            return None, None
+        return row[0], row[1]
 
     def getDataFromTable(
         self,
@@ -1155,7 +1174,13 @@ class DBhandler:
 
     # NOTE: Updated 10/27 current working area
     # NOTE: Current implementation is a little convoluted meant to reduce the # of times searching the db
-    def getLapsDataBlock(self, attributeList: list, lastLoadedLap: int = 0, blockSize: int = 10, sessionID: int = 0) -> tuple[list[dict], int, bool]:
+    def getLapsDataBlock(
+        self,
+        attributeList: list,
+        sessionID: int,
+        lastLoadedLap: int = 0,
+        blockSize: int = 10,
+    ) -> tuple[list[dict], int, bool]:
         """_summary_
 
         Args:
@@ -1167,7 +1192,7 @@ class DBhandler:
         Returns:
             _type_: _description_
         """
-        print(f"getLapsDataBlock: trying to grab data from laps from laps {lastLoadedLap} to laps{lastLoadedLap + blockSize} ")
+        # print(f"getLapsDataBlock: trying to grab data from laps from laps {lastLoadedLap} to laps{lastLoadedLap + blockSize} ")
         endFlag: bool = False
         currentLoadedLap: int = lastLoadedLap
         selectList = list(attributeList)
@@ -1206,9 +1231,15 @@ class DBhandler:
         # return formatted rows and the endflag status
         return rows, currentLoadedLap, endFlag
 
-    # NOTE: will need to show a different line on the playcontrols to show how close the data is to being loaded 
+    # NOTE: will need to show a different line on the playcontrols to show how close the data is to being loaded
     # NOTE: current implementation is a little convoluted but meant to reduce the # of times searching db
-    def getTelemetryDataBlock(self, attributeList: list, lastLoadedTime: float = 0.00, blockSize: int = 10, sessionID: int = 0) -> tuple[list[dict], float, bool]:
+    def getTelemetryDataBlock(
+        self,
+        attributeList: list,
+        lastLoadedTime: float = 0.00,
+        blockSize: int = 10,
+        sessionID: int = 0,
+    ) -> tuple[list[dict], float, bool]:
         """_This function grabs blocks from the telemetry table until desired data is downloaded,
             this is intended to be threaded to allow users to start playback as soon as possible._
 
@@ -1221,7 +1252,7 @@ class DBhandler:
         Returns:
             _type_: _description_
         """
-        print(f"getTelemetryDataBlock: trying to get data from live_driver_telemetry from time {lastLoadedTime} to {lastLoadedTime + blockSize}")
+        # print(f"getTelemetryDataBlock: trying to get data from live_driver_telemetry from time {lastLoadedTime} to {lastLoadedTime + blockSize}")
         endFlag = False
         currentLoadedTime = lastLoadedTime
 
@@ -1239,7 +1270,9 @@ class DBhandler:
             f"ORDER BY session_time, driver_code "
         )
         # The blockSize + 1 is to check if there is another row after current time won't always be formatted right there is about a .3 gap in between each row
-        cursor.execute(dbQuery, (sessionID, lastLoadedTime, lastLoadedTime + blockSize + 1))
+        cursor.execute(
+            dbQuery, (sessionID, lastLoadedTime, lastLoadedTime + blockSize + 1)
+        )
         results = cursor.fetchall()
 
         # format the results into a list of dicts
@@ -1248,17 +1281,32 @@ class DBhandler:
         # The query returns tuples; use the dictionaries built above. Handle
         # an empty block before calling max(), which would otherwise raise.
         if not rows:
-            endFlag = True
+            cursor.execute(
+                "SELECT 1 FROM live_driver_telemetry "
+                "WHERE session_id = ? AND session_time > ? LIMIT 1",
+                (sessionID, lastLoadedTime + blockSize + 1),
+            )
+            hasLaterRows = cursor.fetchone() is not None
+            endFlag = not hasLaterRows
+            if hasLaterRows:
+                currentLoadedTime = lastLoadedTime + blockSize
             return rows, currentLoadedTime, endFlag
 
-        # if max session time < lastloadedTime + blockSize then there is no more data to load
         currentLoadedTime = max(row["session_time"] for row in rows)
 
         if currentLoadedTime < (lastLoadedTime + blockSize):
-            endFlag = True
+            cursor.execute(
+                "SELECT 1 FROM live_driver_telemetry "
+                "WHERE session_id = ? AND session_time > ? LIMIT 1",
+                (sessionID, currentLoadedTime),
+            )
+            hasLaterRows = cursor.fetchone() is not None
+            endFlag = not hasLaterRows
+            if hasLaterRows:
+                currentLoadedTime = lastLoadedTime + blockSize
         else:
-            #trim the last index from results
-            rows = rows[: -1]
+            # trim the last index from results
+            rows = rows[:-1]
 
         return rows, currentLoadedTime, endFlag
 
@@ -1494,6 +1542,29 @@ class DBhandler:
             df["t"] = pd.to_timedelta(df["t"]).dt.total_seconds()
         return df
 
+    def getRacePredictionInput(self, session_id: int):
+        """Get one race's grid and results. Historical races are not required."""
+        metadata = self.conn.execute(
+            "SELECT year, event_name, session_type FROM sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if metadata is None or metadata[2] != "Race":
+            raise ValueError(f"Session {session_id} is not a loaded race.")
+        frame = pd.read_sql_query(
+            """
+            SELECT r.driver_code, d.full_name, d.team, r.grid_position,
+                   r.finish_position
+            FROM results AS r
+            LEFT JOIN drivers AS d
+              ON d.session_id = r.session_id AND d.driver_code = r.driver_code
+            WHERE r.session_id = ? AND COALESCE(r.status, '') != 'Withdrew'
+            ORDER BY r.grid_position, r.driver_code
+            """,
+            self.conn,
+            params=(session_id,),
+        )
+        return {"year": int(metadata[0]), "event_name": str(metadata[1])}, frame
+
     def getSessionDrivers(self, session_id: int) -> list[tuple[str, str | None]]:
         """Gets a list of drivers and colors for those drivers.
 
@@ -1521,31 +1592,22 @@ class DBhandler:
             for code, c in rows
         ]
 
-
-    def getRacePredictionInput(self, session_id: int):
-        """Get one race's grid and results. Historical races are not required."""
-        metadata = self.conn.execute(
-            "SELECT year, event_name, session_type FROM sessions WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()
-        if metadata is None or metadata[2] != "Race":
-            raise ValueError(f"Session {session_id} is not a loaded race.")
-        frame = pd.read_sql_query(
+    def getDriverName(self, driverCode: str, sessionID: int) -> str:
+        """
+        _simple function that returns the full name of a driver refrenced by the driverCode and sessionID_
+        """
+        name = self.conn.execute(
             """
-            SELECT r.driver_code, d.full_name, d.team, r.grid_position,
-                   r.finish_position
-            FROM results AS r
-            LEFT JOIN drivers AS d
-              ON d.session_id = r.session_id AND d.driver_code = r.driver_code
-            WHERE r.session_id = ? AND COALESCE(r.status, '') != 'Withdrew'
-            ORDER BY r.grid_position, r.driver_code
+            SELECT full_name
+            FROM drivers
+            WHERE driver_code = ? AND session_id = ?
             """,
-            self.conn,
-            params=(session_id,),
-        )
-        return {"year": int(metadata[0]), "event_name": str(metadata[1])}, frame
+            (driverCode, sessionID),
+        ).fetchone()
+        return name
 
-def main(): 
+
+def main():
     dbHandler = DBhandler()
     dbHandler.loadSessionIntoDB(fastf1.get_session(2026, "Japanese Grand Prix", "R"))
     dbHandler.getSessionsFromDB()
