@@ -5,6 +5,8 @@ from Services.dbhandler import DBhandler
 import pandas as pd
 from fastf1.events import EventSchedule
 from PySide6.QtCore import QObject, Signal, QRunnable
+import sys
+import subprocess
 
 """
     TODO: 
@@ -13,12 +15,14 @@ from PySide6.QtCore import QObject, Signal, QRunnable
 
 fastf1.logger.set_log_level("DEBUG")
 
+
 class APIWorkerSignal(QObject):
     __finished = Signal(int)
 
     @property
     def finished_signal(self):
         return self.__finished
+
 
 # ? To run, use:
 # ?         worker = GetRaceWorker(year, event_name, type)
@@ -84,6 +88,35 @@ def _get_event_names(schedule: EventSchedule) -> pd.Series | None:
         _type_: _description_
     """
     return schedule.get("EventName")
+
+
+# NOTE: clean up function
+def isTokenValid() -> bool | None:
+    """True = valid token, False = needs login, None = couldn't tell."""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "fastf1", "auth", "f1tv", "--status"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+
+    # find the "token status: ..." line
+    tokenLine = None
+    for line in result.stdout.lower().splitlines():
+        if line.startswith("token status:"):
+            tokenLine = line.removeprefix("token status:").strip()
+            break
+
+    if tokenLine is None:
+        return None  # unexpected output, don't guess
+
+    if tokenLine.startswith("expires"):
+        # belt and braces: also make sure the date isn't already in the past
+        return True
+    return False
 
 
 def _main():
