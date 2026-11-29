@@ -258,11 +258,18 @@ class GraphCanvasContainer(QWidget):
         self._z_counter = 0
 
         # ! Graphs can be put in here following this format IFF they're implemented with FigureCanvasQTAgg in mind (like the Placement over Time graph is)
+
         self.graph_factories = {
             "Placement over Time": lambda: FigureCanvasQTAgg(
                 placement_figure_for_session(self.current_session_id)
-            )
+            ),
+            "Predicted vs Actual Pit Stops": lambda: FigureCanvasQTAgg(
+                build_pit_stop_comparison_figure(self.current_session_id)[0]
+            ),
         }
+
+        # This handles populating generic graphs into the graphs list.
+
 
         # ? This handles populating generic graphs into the graphs list.
         self.graph_factories["Predicted vs Actual Pit Stops"] = (

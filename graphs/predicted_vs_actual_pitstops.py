@@ -137,6 +137,7 @@ def build_pit_stop_comparison_figure(session_id: int, drivers: list[str] | None 
     ax.set_axisbelow(True)
 
     fig.tight_layout()
+    fig.subplots_adjust(top=0.88)
     return fig, data
 
 
