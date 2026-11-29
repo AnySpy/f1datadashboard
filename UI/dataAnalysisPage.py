@@ -301,16 +301,13 @@ class GraphCanvasContainer(QWidget):
         self.graph_factories = {
             "Placement over Time": lambda: FigureCanvasQTAgg(
                 placement_figure_for_session(self.current_session_id)
-            )
+            ),
+            "AI Pre-Race Predictions vs Actual": lambda: FigureCanvasQTAgg(
+                build_ai_race_insights_figure(self.current_session_id)[0]
+            ),
         }
 
         # ? This handles populating generic graphs into the graphs list.
-        self.graph_factories["AI Pre-Race Predictions vs Actual"] = (
-            lambda: FigureCanvasQTAgg(
-                build_ai_race_insights_figure(self.current_session_id)[0]
-            )
-        )
-
         self.generic = GenericGraphFactory(self.dbhandler)
         for metric in Metric:
             self.graph_factories[f"Generic: {metric.spec.label}"] = lambda m=metric: (
