@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt, Signal, QPointF, QSize
 from PySide6.QtGui import QPainter, QMouseEvent, QResizeEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from graphs.placement_over_time import placement_figure_for_session
+from graphs.predicted_vs_actual_laps import lap_comparison_figure_for_session
 from graphs.ai_race_insights import build_ai_race_insights_figure
 from graphs.graph_factory import Metric, GenericGraphFactory
 from Services.dbhandler import DBhandler
@@ -306,6 +307,9 @@ class GraphCanvasContainer(QWidget):
         self.graph_factories = {
             "Placement over Time": lambda: FigureCanvasQTAgg(
                 placement_figure_for_session(self.current_session_id)
+            ),
+            "Predicted vs Actual Lap Times": lambda: FigureCanvasQTAgg(
+                lap_comparison_figure_for_session(self.current_session_id, self.dbhandler)
             ),
             "AI Pit Stop Strategy": lambda: AIStrategyPanel(self.current_session_id),
             "AI Race Strategy What-If Simulator": lambda: AIWhatIfPanel(
