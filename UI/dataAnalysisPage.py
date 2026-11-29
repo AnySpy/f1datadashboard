@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt, Signal, QPointF, QSize
 from PySide6.QtGui import QPainter, QMouseEvent, QResizeEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from graphs.placement_over_time import placement_figure_for_session
+from graphs.predicted_vs_actual_pitstops import build_pit_stop_comparison_figure
 from graphs.predicted_vs_actual_laps import lap_comparison_figure_for_session
 from graphs.ai_race_insights import build_ai_race_insights_figure
 from graphs.graph_factory import Metric, GenericGraphFactory
@@ -304,10 +305,13 @@ class GraphCanvasContainer(QWidget):
         self._z_counter = 0
 
         # ! Graphs can be put in here following this format IFF they're implemented with FigureCanvasQTAgg in mind (like the Placement over Time graph is)
+
         self.graph_factories = {
             "Placement over Time": lambda: FigureCanvasQTAgg(
                 placement_figure_for_session(self.current_session_id)
             ),
+            "Predicted vs Actual Pit Stops": lambda: FigureCanvasQTAgg(
+                build_pit_stop_comparison_figure(self.current_session_id)[0]
             "Predicted vs Actual Lap Times": lambda: FigureCanvasQTAgg(
                 lap_comparison_figure_for_session(self.current_session_id, self.dbhandler)
             ),
@@ -321,8 +325,9 @@ class GraphCanvasContainer(QWidget):
                 )[0]
             ),
         }
-
+              
         # ? This handles populating generic graphs into the graphs list.
+
         self.generic = GenericGraphFactory(self.dbhandler)
         for metric in Metric:
             self.graph_factories[f"Generic: {metric.spec.label}"] = lambda m=metric: (
