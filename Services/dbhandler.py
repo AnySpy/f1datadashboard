@@ -268,11 +268,11 @@ class DBhandler:
             )
         ]
         for table in tables:
-            existing = {r[1] for r in cur.execute(f"PRAGMA table_info({table})")}
+            existing = {r[1].casefold() for r in cur.execute(f"PRAGMA table_info({table})")}
             for _, name, colType, notNull, default, _ in reference.execute(
                 f"PRAGMA table_info({table})"
             ):
-                if name in existing:
+                if name.casefold() in existing:
                     continue
                 definition = f"{name} {colType}".strip()
                 if default is not None:
@@ -1520,6 +1520,30 @@ class DBhandler:
             (code, f"#{c}" if c and not str(c).startswith("#") else c)
             for code, c in rows
         ]
+
+
+    def getRacePredictionInput(self, session_id: int):
+        """Get one race's grid and results. Historical races are not required."""
+        metadata = self.conn.execute(
+            "SELECT year, event_name, session_type FROM sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if metadata is None or metadata[2] != "Race":
+            raise ValueError(f"Session {session_id} is not a loaded race.")
+        frame = pd.read_sql_query(
+            """
+            SELECT r.driver_code, d.full_name, d.team, r.grid_position,
+                   r.finish_position
+            FROM results AS r
+            LEFT JOIN drivers AS d
+              ON d.session_id = r.session_id AND d.driver_code = r.driver_code
+            WHERE r.session_id = ? AND COALESCE(r.status, '') != 'Withdrew'
+            ORDER BY r.grid_position, r.driver_code
+            """,
+            self.conn,
+            params=(session_id,),
+        )
+        return {"year": int(metadata[0]), "event_name": str(metadata[1])}, frame
 
 def main(): 
     dbHandler = DBhandler()

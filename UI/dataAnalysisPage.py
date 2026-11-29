@@ -303,7 +303,9 @@ class GraphCanvasContainer(QWidget):
                 placement_figure_for_session(self.current_session_id)
             ),
             "AI Pre-Race Predictions vs Actual": lambda: FigureCanvasQTAgg(
-                build_ai_race_insights_figure(self.current_session_id)[0]
+                build_ai_race_insights_figure(
+                    self.current_session_id, dbhandler=self.dbhandler
+                )[0]
             ),
         }
 

@@ -2,7 +2,7 @@
 """Pre-race AI finishing position predictions versus actual results."""
 
 from matplotlib.figure import Figure
-from ML.race_outcome import predict_race
+from ML.pretrained_race import predict_pretrained_race
 from graphs.themes import BACKGROUND, GRID_LINE, TEXT, MUTED_TEXT, ACCENT
 
 
@@ -20,19 +20,24 @@ def _placeholder(message):
     return fig, None
 
 
-def build_ai_race_insights_figure(session_id: int, db_path=None):
+def build_ai_race_insights_figure(session_id: int, db_path=None, dbhandler=None):
     """Return a figure and predictions for a completed race."""
 
     if not session_id:
         return _placeholder("Select a race on Home to view AI predictions.")
 
+    owned_dbhandler = None
     try:
-        if db_path is None:
-            predictions = predict_race(session_id)
-        else:
-            predictions = predict_race(session_id, db_path=db_path)
-    except ValueError as error:
+        if dbhandler is None:
+            from Services.dbhandler import DBhandler
+            owned_dbhandler = DBhandler() if db_path is None else DBhandler(dbPath=str(db_path))
+            dbhandler = owned_dbhandler
+        predictions = predict_pretrained_race(session_id, dbhandler)
+    except (ValueError, FileNotFoundError) as error:
         return _placeholder(str(error))
+    finally:
+        if owned_dbhandler is not None:
+            owned_dbhandler.close()
 
     predictions = predictions.sort_values("predicted_position").copy()
 
