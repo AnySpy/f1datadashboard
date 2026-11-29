@@ -1,5 +1,7 @@
 import os
 import sqlite3
+from pathlib import Path
+from contextlib import closing
 
 import fastf1
 import pandas as pd
@@ -234,6 +236,43 @@ DEFAULT_TRACK_STATUS: dict = {
     "statusCode": 1,
     "message": "AllClear",
 }
+
+
+def read_fuel_telemetry(session_id, driver_code, db_path=DB_PATH, conn=None):
+    """Return ordered throttle telemetry, using an existing connection if available."""
+    if conn is None:
+        if not Path(db_path).is_file():
+            raise FileNotFoundError(f"Database not found: {db_path}")
+        with closing(sqlite3.connect(str(db_path))) as opened:
+            return read_fuel_telemetry(session_id, driver_code, db_path, opened)
+
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_driver_telemetry'"
+    ).fetchone()
+    if not exists:
+        raise ValueError("Telemetry table is missing.")
+    telemetry = pd.read_sql_query(
+        """SELECT session_time, throttle FROM live_driver_telemetry
+           WHERE session_id = ? AND driver_code = ? ORDER BY session_time""",
+        conn, params=(session_id, driver_code.upper()),
+    )
+    if telemetry.empty:
+        raise ValueError(f"No telemetry available for {driver_code} in session {session_id}.")
+    return telemetry
+
+
+def read_fuel_bounds(session_id, driver_code, db_path=DB_PATH, conn=None):
+    """Return the first lap start and last lap end for a driver's race."""
+    if conn is None:
+        if not Path(db_path).is_file():
+            raise FileNotFoundError(f"Database not found: {db_path}")
+        with closing(sqlite3.connect(str(db_path))) as opened:
+            return read_fuel_bounds(session_id, driver_code, db_path, opened)
+    return conn.execute(
+        """SELECT MIN(lap_start_time), MAX(lap_end_time)
+           FROM laps WHERE session_id = ? AND driver = ?""",
+        (session_id, driver_code.upper()),
+    ).fetchone()
 
 
 class DBhandler:
@@ -1542,6 +1581,24 @@ class DBhandler:
             df["t"] = pd.to_timedelta(df["t"]).dt.total_seconds()
         return df
 
+    def getFuelTelemetryDriver(self, session_id: int):
+        """Select the driver with the most valid throttle telemetry samples."""
+        row = self.conn.execute(
+            """SELECT driver_code FROM live_driver_telemetry
+               WHERE session_id = ? GROUP BY driver_code
+               HAVING COUNT(*) = COUNT(throttle)
+                  AND MIN(throttle) >= 0 AND MAX(throttle) <= 100
+               ORDER BY COUNT(*) DESC LIMIT 1""",
+            (session_id,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def getFuelTelemetryData(self, session_id: int, driver_code: str):
+        return read_fuel_telemetry(session_id, driver_code, self.dbPath, self.conn)
+
+    def getFuelRaceBounds(self, session_id: int, driver_code: str):
+        return read_fuel_bounds(session_id, driver_code, self.dbPath, self.conn)
+    
     def getRacePredictionInput(self, session_id: int):
         """Get one race's grid and results. Historical races are not required."""
         metadata = self.conn.execute(
