@@ -1542,6 +1542,29 @@ class DBhandler:
             df["t"] = pd.to_timedelta(df["t"]).dt.total_seconds()
         return df
 
+    def getRacePredictionInput(self, session_id: int):
+        """Get one race's grid and results. Historical races are not required."""
+        metadata = self.conn.execute(
+            "SELECT year, event_name, session_type FROM sessions WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+        if metadata is None or metadata[2] != "Race":
+            raise ValueError(f"Session {session_id} is not a loaded race.")
+        frame = pd.read_sql_query(
+            """
+            SELECT r.driver_code, d.full_name, d.team, r.grid_position,
+                   r.finish_position
+            FROM results AS r
+            LEFT JOIN drivers AS d
+              ON d.session_id = r.session_id AND d.driver_code = r.driver_code
+            WHERE r.session_id = ? AND COALESCE(r.status, '') != 'Withdrew'
+            ORDER BY r.grid_position, r.driver_code
+            """,
+            self.conn,
+            params=(session_id,),
+        )
+        return {"year": int(metadata[0]), "event_name": str(metadata[1])}, frame
+
     def getSessionDrivers(self, session_id: int) -> list[tuple[str, str | None]]:
         """Gets a list of drivers and colors for those drivers.
 
@@ -1574,7 +1597,7 @@ class DBhandler:
         _simple function that returns the full name of a driver refrenced by the driverCode and sessionID_
         """
         name = self.conn.execute(
-            """ 
+            """
             SELECT full_name
             FROM drivers
             WHERE driver_code = ? AND session_id = ?

@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt, Signal, QPointF, QSize
 from PySide6.QtGui import QPainter, QMouseEvent, QResizeEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from graphs.placement_over_time import placement_figure_for_session
+from graphs.ai_race_insights import build_ai_race_insights_figure
 from graphs.graph_factory import Metric, GenericGraphFactory
 from Services.dbhandler import DBhandler
 from ViewModels.sessionSelectorVM import SessionSelectorVM
@@ -309,6 +310,11 @@ class GraphCanvasContainer(QWidget):
             "AI Pit Stop Strategy": lambda: AIStrategyPanel(self.current_session_id),
             "AI Race Strategy What-If Simulator": lambda: AIWhatIfPanel(
                 self.current_session_id
+            ),
+            "AI Pre-Race Predictions vs Actual": lambda: FigureCanvasQTAgg(
+                build_ai_race_insights_figure(
+                    self.current_session_id, dbhandler=self.dbhandler
+                )[0]
             ),
         }
 
