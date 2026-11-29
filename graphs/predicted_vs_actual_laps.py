@@ -1,4 +1,4 @@
-﻿"""Issue #100: Compare predicted and actual F1 lap times."""
+"""Issue #100: Compare predicted and actual F1 lap times."""
 
 from pathlib import Path
 
@@ -99,3 +99,27 @@ def build_lap_comparison_figure(
     fig.tight_layout()
 
     return fig, laps
+
+
+def lap_comparison_figure_for_session(session_id: int, dbhandler):
+    """Build the dashboard figure using the application's database handler."""
+    try:
+        drivers = dbhandler.getSessionDrivers(session_id)
+        if not drivers:
+            raise ValueError("No drivers available for this session")
+
+        figure, _ = build_lap_comparison_figure(
+            session_id=session_id,
+            driver_code=drivers[0][0],
+            db_path=dbhandler.dbPath,
+        )
+        return figure
+    except (ValueError, FileNotFoundError, OSError) as exc:
+        figure = Figure(figsize=(8, 4), facecolor=BACKGROUND)
+        ax = figure.add_subplot(111, facecolor=BACKGROUND)
+        ax.text(0.5, 0.5, f"Lap comparison unavailable:\n{exc}",
+                ha="center", va="center", color=TEXT,
+                transform=ax.transAxes)
+        ax.set_axis_off()
+        figure.tight_layout()
+        return figure
