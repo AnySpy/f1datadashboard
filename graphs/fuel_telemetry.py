@@ -8,12 +8,13 @@ The formula is a simplified model and has not been calibrated
 against real fuel consumption data.
 """
 
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import pandas as pd
+from matplotlib.figure import Figure
+from sqlite3 import Error as DatabaseError
+from Services.dbhandler import read_fuel_telemetry, read_fuel_bounds
 
 
 # Use the database in the root of the project.
@@ -27,55 +28,11 @@ MAX_FUEL_FLOW_KG_S = 1.0 / 36.0
 MAX_SAMPLE_GAP_SECONDS = 10.0
 
 
-def load_driver_telemetry(
-    session_id: int, driver_code: str, db_path=DB_PATH
-) -> pd.DataFrame:
-    """Load throttle readings for one driver in a selected session.
-
-    Returns session timestamps and throttle values from the telemetry table.
-    The database must already contain imported telemetry for this session.
-    """
-    db_path = Path(db_path)
-
-    if not db_path.is_file():
-        raise FileNotFoundError(f"Database not found: {db_path}")
-
-    # Read the existing telemetry table without modifying database records.
-    with closing(sqlite3.connect(str(db_path))) as conn:
-        table_exists = conn.execute(
-            """
-            SELECT 1
-            FROM sqlite_master
-            WHERE type = 'table'
-              AND name = 'live_driver_telemetry'
-            """
-        ).fetchone()
-
-        if not table_exists:
-            raise ValueError(
-                "Telemetry table is missing. Dylan's telemetry integration is required."
-            )
-
-        # Parameterized SQL prevents user-provided values from altering the query.
-        # Ordering by session_time is required for time-based fuel estimation.
-        telemetry = pd.read_sql_query(
-            """
-            SELECT session_time, throttle
-            FROM live_driver_telemetry
-            WHERE session_id = ?
-              AND driver_code = ?
-            ORDER BY session_time
-            """,
-            conn,
-            params=(session_id, driver_code.upper()),
-        )
-
-    if telemetry.empty:
-        raise ValueError(
-            f"No telemetry available for {driver_code} in session {session_id}."
-        )
-
-    return telemetry
+def load_driver_telemetry(session_id: int, driver_code: str, db_path=DB_PATH, dbhandler=None) -> pd.DataFrame:
+    """Load driver telemetry via DBhandler or its read-only query helper."""
+    if dbhandler is not None:
+        return dbhandler.getFuelTelemetryData(session_id, driver_code)
+    return read_fuel_telemetry(session_id, driver_code, db_path)
 
 
 def estimate_remaining_fuel(
@@ -158,28 +115,20 @@ def estimate_remaining_fuel(
 
 
 def plot_estimated_fuel(
-    session_id: int, driver_code: str, initial_fuel_kg: float = 110.0, db_path=DB_PATH, race_only=False
+    session_id: int, driver_code: str, initial_fuel_kg: float = 110.0, db_path=DB_PATH, race_only=False, dbhandler=None
 ):
     """Generate a line graph of estimated remaining fuel over time."""
     # Load telemetry for the selected driver, then estimate fuel remaining.
     telemetry = load_driver_telemetry(
-        session_id=session_id, driver_code=driver_code, db_path=db_path
+        session_id=session_id, driver_code=driver_code, db_path=db_path, dbhandler=dbhandler
     )
 
     if race_only:
-        with closing(sqlite3.connect(str(db_path))) as conn:
-            bounds = conn.execute(
-                """
-                SELECT MIN(lap_start_time), MAX(lap_end_time)
-                FROM laps
-                WHERE session_id = ? AND driver = ?
-                """,
-                (session_id, driver_code.upper()),
-            ).fetchone()
-
+        bounds = (dbhandler.getFuelRaceBounds(session_id, driver_code)
+                  if dbhandler is not None
+                  else read_fuel_bounds(session_id, driver_code, db_path))
         if not bounds or bounds[0] is None or bounds[1] is None:
             raise ValueError("Race lap boundaries are unavailable.")
-
         telemetry = telemetry.loc[
             telemetry["session_time"].between(bounds[0], bounds[1])
         ].copy()
@@ -216,6 +165,27 @@ def plot_estimated_fuel(
 
     # Return the graph and calculated data for reuse or automated testing.
     return fig, ax, fuel_data
+
+
+def fuel_figure_for_session(session_id: int, dbhandler):
+    """Build the dashboard's Matplotlib Figure without UI-specific logic."""
+    try:
+        driver_code = dbhandler.getFuelTelemetryDriver(session_id)
+        if not driver_code:
+            raise ValueError("No telemetry available for this session.")
+        fig, _, _ = plot_estimated_fuel(
+            session_id=session_id, driver_code=driver_code,
+            db_path=dbhandler.dbPath, race_only=True, dbhandler=dbhandler,
+        )
+        return fig
+    except (ValueError, FileNotFoundError, OSError, DatabaseError) as exc:
+        fig = Figure(figsize=(8, 4))
+        ax = fig.add_subplot(111)
+        ax.text(0.5, 0.5, f"Fuel graph unavailable:\n{exc}",
+                ha="center", va="center", wrap=True, transform=ax.transAxes)
+        ax.set_axis_off()
+        fig.tight_layout()
+        return fig
 
 
 if __name__ == "__main__":
