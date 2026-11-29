@@ -4,6 +4,7 @@
 
 # import things needed for graphs
 import numpy as np
+from matplotlib import colormaps
 
 # from UI.Theme import theme
 import pandas as pd
@@ -12,22 +13,29 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from ViewModels.sessionSelectorVM import SessionSelectorVM
 from Services.dbhandler import DBhandler
+from ViewModels.driverStandingsVM import FocusDriverVM
+from ViewModels.raceSimulationVM import PlayControlsVM
 
 """ 
     TODO:
         - make the canvas draw based on current theme
         - make the draw go based off of db
-        - allow this to run offline
-        - if offline only refer to the db for data
 """
 
 
 class SimulationCanvas(FigureCanvasQTAgg):
-    def __init__(self, sessionSelectorVM: SessionSelectorVM):
+    def __init__(
+        self,
+        sessionSelectorVM: SessionSelectorVM,
+        raceDataVM: FocusDriverVM,
+        playControlsVM: PlayControlsVM,
+    ):
         # initialize the figure to place the simulated race
         self.figure = Figure(facecolor=theme.background)
         self.ax = self.figure.add_axes([0, 0, 1, 1])
         self.drivers: list
+        self.raceDataVM = raceDataVM
+        self.playControlsVM = playControlsVM
         # share memory location of the sessionSelectorVM
         self.sessionSelectorVM = sessionSelectorVM
         super().__init__(self.figure)
@@ -38,12 +46,17 @@ class SimulationCanvas(FigureCanvasQTAgg):
         self.ax.set_facecolor("none")
         # driver_code, {x,y datat}
         self.driverGPSPos: dict[str, pd.DataFrame] = {}
+        self.driverArtists: dict[str, tuple] = {}
+        self.driverColors: dict[str, str | tuple[float, ...]] = {}
+        self.teamColors: dict[str, str | None] = {}
+        self.trackAngle = 0.0
         """
         for spine in self.ax.spines.values():
             spine.set_visible(False)
         """
         self.ax.margins(0.03)
         self.sessionSelectorVM.currentSessionIDChanged.connect(self.drawTrackOutline)
+        self.playControlsVM.updatedTime.connect(self.drawDriversAtTime)
         # self.loadDriverGPSPos()
         # print(f" VER gps pos data frame \n {self.getDriverGPSPos(abbr = "VER")}")
 
@@ -93,6 +106,9 @@ class SimulationCanvas(FigureCanvasQTAgg):
         self.ax.clear()
         self.ax.set_aspect("equal")
         self.ax.axis("off")
+        self.driverArtists.clear()
+        self.driverColors.clear()
+        self.teamColors = self.dbHandler.getDriverColors(session_id)
 
         fastestLap: pd.DataFrame = self.dbHandler.getFastestLapPositions(session_id)
         circuitCornerInfo: pd.DataFrame = self.dbHandler.getCorners(session_id)
@@ -112,6 +128,7 @@ class SimulationCanvas(FigureCanvasQTAgg):
 
         # Convert the rotation angle from degrees to radian.
         track_angle = circuitRotation / 180 * np.pi
+        self.trackAngle = track_angle
 
         # Rotate and plot the track map.
         rotated_track = self.rotate(track, angle=track_angle)
@@ -163,6 +180,60 @@ class SimulationCanvas(FigureCanvasQTAgg):
         # plt.show()
         self.ax.relim()
         self.ax.autoscale_view()
+        self.drawDriversAtTime(self.playControlsVM.currentTime)
+
+    def drawDriversAtTime(self, currentTime: float):
+        positions = self.raceDataVM.getDriverPositionsAtTime(currentTime)
+        visibleDrivers = set()
+
+        for driverCode, sample in positions.items():
+            x, y = self.rotate(
+                [sample["x_pos"], sample["y_pos"]], angle=self.trackAngle
+            )
+            if driverCode not in self.driverArtists:
+                color = self.teamColors.get(driverCode)
+                if color is None:
+                    color = colormaps["tab20"](len(self.driverColors) % 20)
+                self.driverColors[driverCode] = color
+                marker = self.ax.scatter(
+                    [x],
+                    [y],
+                    color=color,
+                    s=24,
+                    edgecolors=theme.background,
+                    linewidths=0.6,
+                    zorder=6,
+                )
+                label = self.ax.annotate(
+                    driverCode,
+                    (x, y),
+                    xytext=(3, 3),
+                    textcoords="offset points",
+                    color=theme.primaryText,
+                    fontsize=7,
+                    fontweight="bold",
+                    bbox={
+                        "boxstyle": "round,pad=0.15",
+                        "fc": theme.background,
+                        "ec": "none",
+                        "alpha": 0.8,
+                    },
+                    zorder=7,
+                )
+                self.driverArtists[driverCode] = (marker, label)
+
+            marker, label = self.driverArtists[driverCode]
+            marker.set_offsets([[x, y]])
+            marker.set_visible(True)
+            label.xy = (x, y)
+            label.set_visible(True)
+            visibleDrivers.add(driverCode)
+
+        for driverCode, (marker, label) in self.driverArtists.items():
+            if driverCode not in visibleDrivers:
+                marker.set_visible(False)
+                label.set_visible(False)
+
         self.draw_idle()
 
     def rotate(self, xy, *, angle):
