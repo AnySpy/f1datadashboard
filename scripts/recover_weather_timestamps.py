@@ -27,7 +27,8 @@ def db_connection(*args, **kwargs):
         with db:
             yield db
 
-
+# ? this looks good but why are you building db functions in this file
+# this file already imports the db_path from the dbhandler so why not just make this function in the dbhandler then import the function
 def recover(db_path, apply=False):
     source = Path(db_path).resolve()
 

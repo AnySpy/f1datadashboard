@@ -16,7 +16,11 @@ from PySide6.QtGui import QPainter, QMouseEvent, QResizeEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from graphs.placement_over_time import placement_figure_for_session
 from graphs.wet_weather_comparison import build_wet_weather_figure
+from graphs.predicted_vs_actual_pitstops import build_pit_stop_comparison_figure
+from graphs.predicted_vs_actual_laps import lap_comparison_figure_for_session
+from graphs.ai_race_insights import build_ai_race_insights_figure
 from graphs.graph_factory import Metric, GenericGraphFactory
+from graphs.fuel_telemetry import fuel_figure_for_session
 from Services.dbhandler import DBhandler
 from ViewModels.sessionSelectorVM import SessionSelectorVM
 from UI.Theme import theme
@@ -287,7 +291,10 @@ class GraphCanvasContainer(QWidget):
         self.view.on_graph_pressed = self._bring_to_front
         layout.addWidget(self.view)
 
-        self.empty_label = QLabel("Select a graph from the dropdown to start analyzing session data.", self.view)
+        self.empty_label = QLabel(
+            "Select a graph from the dropdown to start analyzing session data.",
+            self.view,
+        )
         self.empty_label.setStyleSheet("""
             color: #a0a0b0;
             font-size: 18px;
@@ -300,13 +307,21 @@ class GraphCanvasContainer(QWidget):
         self._z_counter = 0
 
         # ! Graphs can be put in here following this format IFF they're implemented with FigureCanvasQTAgg in mind (like the Placement over Time graph is)
+
         self.graph_factories = {
             "Placement over Time": lambda: FigureCanvasQTAgg(
                 placement_figure_for_session(self.current_session_id)
             ),
-            "AI Pit Stop Strategy": lambda: AIStrategyPanel(
-                self.current_session_id
+            "Fuel Consumption (Telemetry)": lambda: FigureCanvasQTAgg(
+                fuel_figure_for_session(self.current_session_id, self.dbhandler)
             ),
+            "Predicted vs Actual Pit Stops": lambda: FigureCanvasQTAgg(
+                build_pit_stop_comparison_figure(self.current_session_id)[0]
+            ),
+            "Predicted vs Actual Lap Times": lambda: FigureCanvasQTAgg(
+                lap_comparison_figure_for_session(self.current_session_id, self.dbhandler)
+            ),
+            "AI Pit Stop Strategy": lambda: AIStrategyPanel(self.current_session_id),
             "AI Race Strategy What-If Simulator": lambda: AIWhatIfPanel(
                 self.current_session_id
             ),
@@ -314,8 +329,9 @@ class GraphCanvasContainer(QWidget):
                 build_wet_weather_figure(self.current_session_id)
             ),
         }
-
+              
         # ? This handles populating generic graphs into the graphs list.
+
         self.generic = GenericGraphFactory(self.dbhandler)
         for metric in Metric:
             self.graph_factories[f"Generic: {metric.spec.label}"] = lambda m=metric: (
@@ -387,20 +403,16 @@ class GraphCanvasContainer(QWidget):
         if proxy is not None:
             container = proxy.widget()
             strategy = (
-                container.findChild(AIStrategyPanel)
-                if container is not None else None
+                container.findChild(AIStrategyPanel) if container is not None else None
             )
             if strategy is not None:
                 strategy.set_session(session_id)
 
-        what_if_proxy = self.active_graphs.get(
-            "AI Race Strategy What-If Simulator"
-        )
+        what_if_proxy = self.active_graphs.get("AI Race Strategy What-If Simulator")
         if what_if_proxy is not None:
             container = what_if_proxy.widget()
             simulator = (
-                container.findChild(AIWhatIfPanel)
-                if container is not None else None
+                container.findChild(AIWhatIfPanel) if container is not None else None
             )
             if simulator is not None:
                 simulator.set_session(session_id)

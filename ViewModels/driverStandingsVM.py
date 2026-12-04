@@ -1,4 +1,5 @@
 from __future__ import annotations
+from bisect import bisect_right
 import sys
 from typing import TYPE_CHECKING
 from PySide6.QtCore import QObject, Signal, QThreadPool, QRunnable
@@ -7,36 +8,37 @@ from Services.dbhandler import DBhandler
 
 if TYPE_CHECKING:
     from ViewModels.raceSimulationVM import PlayControlsVM
+    from ViewModels.sessionSelectorVM import SessionSelectorVM
 
 """
-NOTE:
-    - it looks like this only show final standing, It should show an updated standing based on driver telem not results. 
-      results I think should only be used for our ML for a correctness score
-
 OUTLINE: 
     - load needed driver data to the standings VM (not all of the data in telemetry is needed for the vm)
     - might need a buffer to only load the next ~10 min of data for faster load times. I think I might have to make a buffer loader for the sim graph.
     - Focused driver will load more data for specified driver and it will have to calculate a few values
 
 TODO:
-    - make a function to determine driver current place
-        - every lap we get an official position of driver but that can change mid lap and won't update till next lap
-        - we do have access to driver in front of DRIVERCODE, so what I am thinking is keep a list of [driver code] then if
-          driver in front != list[indx - 1] then your position went up, update the list order. then update difference between 
-          beginning position.
-    - might want to place the focusDriver updates in a thread because this will try to ping every .2 seconds right now and it is very slow
-        - I would like to make an algorithm to smooth the animations might need this to be in homepage
+    - set up sections within the lap at the end of each section update driver standings
+        - caluculate time away from driver ahead by taking current distance away from driver ahead / current speed
     - get rid of old functions
-    
-
 """
+
 greenColor = "\033[92m"
 resetColor = "\033[0m"
 redColor = "\033[91m"
+MAX_POSITION_INTERPOLATION_GAP = 1.0
+INTERPOLATED_TELEMETRY_FIELDS = (
+    "x_pos",
+    "y_pos",
+    "speed",
+    "rpm",
+    "throttle",
+    "distance_to_driver_ahead",
+)
+
 
 class BlockLoaderWorkerSignals(QObject):
     __allBlocksLoaded = Signal(bool)
-    
+
     @property
     def finished_signal(self):
         return self.__allBlocksLoaded
@@ -48,6 +50,7 @@ class BlockLoaderWorkerSignals(QObject):
         return self.__driverStandingsBlockLoaded
 
     __driverTelemBlockLoaded = Signal(list)
+
     @property
     def driverTelemBlockChanged(self):
         return self.__driverTelemBlockLoaded
@@ -58,8 +61,13 @@ class BlockLoaderWorkerSignals(QObject):
     def currentAvailablePlaybackChanged(self):
         return self.__currentAvailablePlaybackLoaded
 
+
 class BlockLoader(QRunnable):
-    # this will be run off of session Selector Change
+    """_Object that loads the data from the db into memory_
+
+    Args:
+        QRunnable: _this is the super class from pyside6 to start worker threads_
+    """
 
     def __init__(self, sessionID: int, signals: BlockLoaderWorkerSignals):
         super().__init__()
@@ -67,10 +75,10 @@ class BlockLoader(QRunnable):
         self.thread_pool = QThreadPool.globalInstance()
         self.sessionID = sessionID
 
-    # signal to show playback controls how far the data has been loaded
-    # NOTE: this needs to be a QRunnable worker then it needs to organize the data and send the signals off with the dictionaries
     def run(self):
-        # SQLite connections are thread-bound by default. Create and close this
+        """
+        _this function is the runnable on init. that loads the data into memory_
+        """
         # handler here so its connection belongs to the pool thread running us.
         dbHandler = DBhandler()
         # get total rows in db for session: (telem, laps)
@@ -80,37 +88,68 @@ class BlockLoader(QRunnable):
         self.lastLoadedTime: float = 0.0
         try:
             # while at least 1 data block is still loading keep running
-            while (focusDriverEndFlag != True) or (driverStandingsEndFlag != True):
+            while (not focusDriverEndFlag) or (not driverStandingsEndFlag):
                 if not driverStandingsEndFlag:
-                    lapData, self.lastLoadedLap, driverStandingsEndFlag = dbHandler.getLapsDataBlock(attributeList= ["driver", "team", "lap_number", "compound", "tyre_life", "position", "lap_start_time", "lap_end_time"], sessionID= self.sessionID, lastLoadedLap= self.lastLoadedLap )
+                    lapData, self.lastLoadedLap, driverStandingsEndFlag = (
+                        dbHandler.getLapsDataBlock(
+                            attributeList=[
+                                "driver",
+                                "team",
+                                "lap_number",
+                                "compound",
+                                "tyre_life",
+                                "position",
+                                "lap_start_time",
+                                "lap_end_time",
+                            ],
+                            sessionID=self.sessionID,
+                            lastLoadedLap=self.lastLoadedLap,
+                        )
+                    )
                     if lapData:
                         self.signals.driverStandingsBlockChanged.emit(lapData)
 
                 if not focusDriverEndFlag:
-                    driverTelem, self.lastLoadedTime, focusDriverEndFlag = dbHandler.getTelemetryDataBlock(attributeList= ["driver_code","session_time", "x_pos", "y_pos", "distance_to_driver_ahead", "gear", "throttle", "brake", "drs", "speed", "rpm"], sessionID= self.sessionID, lastLoadedTime= self.lastLoadedTime)
+                    driverTelem, self.lastLoadedTime, focusDriverEndFlag = (
+                        dbHandler.getTelemetryDataBlock(
+                            attributeList=[
+                                "driver_code",
+                                "session_time",
+                                "x_pos",
+                                "y_pos",
+                                "distance_to_driver_ahead",
+                                "gear",
+                                "throttle",
+                                "brake",
+                                "drs",
+                                "speed",
+                                "rpm",
+                            ],
+                            sessionID=self.sessionID,
+                            lastLoadedTime=self.lastLoadedTime,
+                        )
+                    )
                     if driverTelem:
                         self.signals.driverTelemBlockChanged.emit(driverTelem)
 
-                    self.signals.currentAvailablePlaybackChanged.emit(self.lastLoadedTime)
+                    self.signals.currentAvailablePlaybackChanged.emit(
+                        self.lastLoadedTime
+                    )
         finally:
             self.signals.finished_signal.emit(True)
             dbHandler.close()
+
 
 class FocusDriverVM(QObject):
     """_summary_
 
     Args:
-        QObject (_type_): _description_
+        QObject: _pyside6 super class that gives access to signals_
 
     Returns:
         _type_: _description_
-
-    NOTE:
-    this needs to:
-        - update current focused driver as given by driver standings
-        - update the home page with real values of live telemetry every x seconds
-        - update a set of drivers each time the driver standings registers a click
     """
+
     # signal to update main UI data
     __currentDataLoaded = Signal(list)
 
@@ -125,47 +164,148 @@ class FocusDriverVM(QObject):
     def currentFocusedDriversChanged(self):
         return self.__currentFocusedDriversLoaded
 
-
-    def __init__(self, signals: BlockLoaderWorkerSignals, playControlsVM: PlayControlsVM):
+    def __init__(
+        self, signals: BlockLoaderWorkerSignals, playControlsVM: PlayControlsVM
+    ):
         super().__init__()
         self.dbHandler = DBhandler()
         self.focusedDrivers: set[str] = set()
+        # NOTE: review this 
         self.currentData: list[dict] = []
         self.sessionData: list[list[dict]] = []
+        # formatting the data for easy reading NOTE: review this
+        self.telemetryTimesByDriver: dict[str, list[float]] = {}
+        self.telemetryByDriver: dict[str, list[dict]] = {}
+
         self.dataBlockSignals = signals
         self.dataBlockSignals.driverTelemBlockChanged.connect(self.__dataBlockLoaded)
+        # NOTE: remove this by release day
         self.dataBlockSignals.finished_signal.connect(self.printLogger)
         self.lastUpdateTime: float = 0.00
+        # connect the playcontrolsVM to run the __clockTick function
         playControlsVM.updatedTime.connect(self.__clockTick)
-        self.clockLimiter: float = .2
+        # this is to smooth the animations to 30 frames a second
+        self.clockLimiter: float = 1 / 30
 
     def clearData(self):
+        """_clear data held in local vars_
+        """
         self.currentData.clear()
         self.focusedDrivers.clear()
         self.sessionData.clear()
+        self.telemetryTimesByDriver.clear()
+        self.telemetryByDriver.clear()
         self.lastUpdateTime = 0.00
 
     def __clockTick(self, currentTime: float):
+        """_helper function to update the data being sent to the UI_
+
+        Args:
+            currentTime (float): _playbackVM's current time value_
+        """
         # for each driver in self.focusedDrivers grab data from table
-        if len(self.focusedDrivers) > 0: 
-            if (currentTime < self.lastUpdateTime - self.clockLimiter) or (currentTime > (self.lastUpdateTime + self.clockLimiter)):
+        if len(self.focusedDrivers) > 0:
+            if (currentTime < self.lastUpdateTime - self.clockLimiter) or (
+                currentTime > (self.lastUpdateTime + self.clockLimiter)
+            ):
                 # if there is a notable difference in time then update currentData
                 self.updateCurrentData(currentTime= currentTime)
 
 
-
+    # NOTE: remove this before final release 
     def printLogger(self):
         """
         _helper function to debug the data block loader_
         """
         print(f"data block loaded new data into session data for focusDriverVM, length of data: {sys.getsizeof(self.sessionData)}")
-        #print(f"{self.sessionData}")
 
     def __dataBlockLoaded(self, newData: list):
+        """_helper function that runs when signal is emitted from the thread, it adds the data block to respective variables_
+
+        Args:
+            newData (list): _new data from db_
+        """
         self.sessionData.append(newData)
+        for sample in newData:
+            driverCode = sample.get("driver_code")
+            sampleTime = sample.get("session_time")
+            if driverCode is None or not isinstance(sampleTime, (int, float)):
+                continue
+
+            driverCode = str(driverCode).strip().upper()
+            if not driverCode:
+                continue
+            self.telemetryTimesByDriver.setdefault(driverCode, []).append(
+                float(sampleTime)
+            )
+            self.telemetryByDriver.setdefault(driverCode, []).append(sample)
         return
 
+    def getDriverPositionsAtTime(self, currentTime: float) -> dict[str, dict]:
+        """Return each driver's position at this time, interpolated when possible."""
+        positions = {}
+        for driverCode in self.telemetryTimesByDriver:
+            sample = self._driverTelemetryAtTime(driverCode, currentTime)
+            if sample is not None:
+                positions[driverCode] = sample
+        return positions
+
+    def _driverTelemetryAtTime(self, driverCode: str, currentTime: float) -> dict | None:
+        """_summary_
+
+        Args:
+            driverCode (str): _description_
+            currentTime (float): _description_
+
+        Returns:
+            dict | None: _description_
+        """
+        targetDriver = driverCode.strip().upper()
+        sampleTimes = self.telemetryTimesByDriver.get(targetDriver)
+        if not sampleTimes:
+            return None
+
+        sampleIndex = bisect_right(sampleTimes, currentTime) - 1
+        if sampleIndex < 0:
+            return None
+
+        samples = self.telemetryByDriver[targetDriver]
+        previous = samples[sampleIndex]
+        nextIndex = sampleIndex + 1
+        if nextIndex >= len(samples):
+            return previous
+
+        previousTime = sampleTimes[sampleIndex]
+        timeGap = sampleTimes[nextIndex] - previousTime
+        if (
+            timeGap <= 0
+            or timeGap > MAX_POSITION_INTERPOLATION_GAP
+            or currentTime == previousTime
+        ):
+            return previous
+
+        fraction = (currentTime - previousTime) / timeGap
+        interpolated = previous.copy()
+        interpolated["session_time"] = currentTime
+        nextSample = samples[nextIndex]
+        for field in INTERPOLATED_TELEMETRY_FIELDS:
+            previousValue = previous.get(field)
+            nextValue = nextSample.get(field)
+            if isinstance(previousValue, (int, float)) and isinstance(
+                nextValue, (int, float)
+            ):
+                interpolated[field] = previousValue + fraction * (
+                    nextValue - previousValue
+                )
+
+        return interpolated
+
     def updateCurrentData(self, currentTime):
+        """_update the current data the new data_
+
+        Args:
+            currentTime (_type_): _description_
+        """
         self.currentData.clear()
         for driverCode in self.focusedDrivers:
             driverData = self.searchDriverTelemetry(
@@ -178,27 +318,8 @@ class FocusDriverVM(QObject):
         self.currentDataChanged.emit(self.currentData)
 
     def searchDriverTelemetry(self, time: float, driverCode: str) -> dict | None:
-        targetDriver = driverCode.strip().upper()
-        latestSample = None
-        latestSampleTime = float("-inf")
-
-        for block in self.sessionData:
-            for sample in block:
-                sampleDriver = sample.get("driver_code")
-                sampleTime = sample.get("session_time")
-                if (
-                    sampleDriver is None
-                    or str(sampleDriver).strip().upper() != targetDriver
-                    or not isinstance(sampleTime, (int, float))
-                    or sampleTime > time
-                ):
-                    continue
-
-                if sampleTime > latestSampleTime:
-                    latestSample = sample
-                    latestSampleTime = sampleTime
-
-        return latestSample.copy() if latestSample is not None else None
+        """reroute this function to the helper function _driverTelemetryAtTime"""
+        return self._driverTelemetryAtTime(driverCode, time)
 
     def toggleFocusDriver(self, driverToToggle: str) -> bool:
         """
@@ -210,26 +331,21 @@ class FocusDriverVM(QObject):
             return False
         else:
             # if not in focused drivers attempt to add
-            if(len(self.focusedDrivers) == 2):
+            if len(self.focusedDrivers) == 2:
                 # set is full
                 return False
             # add driver to set
             self.focusedDrivers.add(driverToToggle)
             return True
-        
-# need to get this to update before we can update the focus driver ui 
+
+
+# need to get this to update before we can update the focus driver ui
 class DriverStandingsViewModel(QObject):
     """
-    
-        NOTE:
-        this object needs to 
-        - onclick of driver change focus driver 
-        - update standings upon each lap change
-        - update standings upon each driver ahead change
-        - update each drivers position change
-            start out at 0 then if driver position > then +1 if < then -1
-        - update time behind leader
-            we could limit this to be every x seconds or update the time on each lap
+        _data processing object that controls the data flow from db to view_
+
+        TODO:
+        - comment functions and move complex areas to functions
     """
 
     __standings_loaded = Signal(list)
@@ -243,15 +359,25 @@ class DriverStandingsViewModel(QObject):
     def focused_driver_changed(self):
         return self.__focused_driver_loaded
 
-    # NOTE: I feel like we don't need the DBhandler to be passed down so I am removing it
-    def __init__(self, playControlsVM: PlayControlsVM, focusDriverVM: FocusDriverVM, signals: BlockLoaderWorkerSignals):
+    def __init__(
+        self,
+        playControlsVM: PlayControlsVM,
+        focusDriverVM: FocusDriverVM,
+        signals: BlockLoaderWorkerSignals,
+        sessionSelectorVM: SessionSelectorVM,
+    ):
         super().__init__()
         self.dbhandler = DBhandler()
         self.__driver_data: list = []
+        self.__driverLapStartsByDriver: dict[str, list[tuple[float, int]]] = {}
+        self.__driverLapStateAtCurrentTime: dict[str, int | None] = {}
+        self.sessionSelectorVM = sessionSelectorVM
 
         self.focusDriverVM = focusDriverVM
         self.dataBlockSignals = signals
-        self.dataBlockSignals.driverStandingsBlockChanged.connect(self.__dataBlockLoaded)
+        self.dataBlockSignals.driverStandingsBlockChanged.connect(
+            self.__dataBlockLoaded
+        )
         self.dataBlockSignals.finished_signal.connect(self.printLogger)
 
         playControlsVM.updatedTime.connect(self.__onClockUpdate)
@@ -262,63 +388,183 @@ class DriverStandingsViewModel(QObject):
         self.currentLeaderEndLapTime: float = 0.00
         self.currentLeaderStartLapTime: float = 0.00
         self.currentLap: int = 0
+        self.currentTime: float = 0.0
+        # session ID
+        self.__driverResultSessionID: int | None = None
+        # final check
+        self.__driverStatuses: dict[str, str | None] = {}
         
     def clearData(self):
+        """
+        _helper function to clear out previously allocated memory_
+        """
         self.__driver_data.clear()
+        self.__driverLapStartsByDriver.clear()
+        self.__driverLapStateAtCurrentTime.clear()
         self.standingsData.clear()
         self.numDriver = 0
         self.currentLeaderEndLapTime = 0.00
         self.currentLeaderStartLapTime = 0.00
         self.currentLap = 0
+        self.currentTime = 0.0
+        self.__driverResultSessionID = None
+        self.__driverStatuses.clear()
 
     def __onClockUpdate(self, newTime: float):
-        # NOTE: driver standings should update every clock tick
-        # check if time is > time current lap end time then update standings
-        if (newTime < self.currentLeaderStartLapTime) or (newTime > self.currentLeaderEndLapTime):
-            # update standings format as list[0] leader then > from there
+        """_clock tick update helper function_
+
+        Args:
+            newTime (float): _playbackVMs current time_
+        """
+        self.currentTime = newTime
+        driverLapState = self.__driverLapStateAtTime(newTime)
+        driverCrossedLine = driverLapState != self.__driverLapStateAtCurrentTime
+        self.__driverLapStateAtCurrentTime = driverLapState
+
+        shouldRefreshStandings = driverCrossedLine and self.currentLap > 0
+        leaderLapChanged = (
+            self.currentLap == 0
+            or newTime < self.currentLeaderStartLapTime
+            or newTime > self.currentLeaderEndLapTime
+        )
+        if leaderLapChanged:
             currentLap = self.searchCurrentLap(newTime)
-            if currentLap is None:
-                return
-            self.currentLap, self.currentLeaderStartLapTime, self.currentLeaderEndLapTime = currentLap
-            # once current lap set, set standings data that will be sent to front end
+            if currentLap is not None:
+                (
+                    self.currentLap,
+                    self.currentLeaderStartLapTime,
+                    self.currentLeaderEndLapTime,
+                ) = currentLap
+                shouldRefreshStandings = True
+
+        if shouldRefreshStandings:
             self.setStandingsData()
             self.standings_changed.emit(self.standingsData)
         return
+
+    def __driverLapStateAtTime(self, currentTime: float) -> dict[str, int | None]:
+        """Return the latest started lap for each driver at the given time."""
+        driverLapState = {}
+        for driverCode, lapStarts in self.__driverLapStartsByDriver.items():
+            lapIndex = bisect_right(lapStarts, (currentTime, float("inf"))) - 1
+            driverLapState[driverCode] = (
+                lapStarts[lapIndex][1] if lapIndex >= 0 else None
+            )
+        return driverLapState
     
     def setStandingsData(self):
         """_format the standings data and pass it to the front end_
         """
-        driversOnLap: list[dict] = []
+        rowsByDriver: dict[str, list[dict]] = {}
         for block in self.__driver_data:
-            driversOnLap.extend(
-                row for row in block if row.get("lap_number") == self.currentLap
+            for row in block:
+                driverCode = row.get("driver")
+                if driverCode is not None:
+                    rowsByDriver.setdefault(driverCode, []).append(row)
+
+        sessionID = self.sessionSelectorVM.currentSessionID
+        if self.__driverResultSessionID != sessionID:
+            driverResults = self.dbhandler.getLapPositions(sessionID)
+            self.__driverStatuses = {
+                driverCode: result.get("status")
+                for driverCode, result in driverResults.items()
+            }
+            self.__driverResultSessionID = sessionID
+
+        driversOnLap: list[dict] = []
+        dnfDrivers: set[str] = set()
+        for driverCode, driverRows in rowsByDriver.items():
+            availableRows = [
+                row
+                for row in driverRows
+                if isinstance(row.get("lap_start_time"), (int, float))
+                and row["lap_start_time"] <= self.currentTime
+            ]
+            if availableRows:
+                currentRow = max(
+                    availableRows,
+                    key=lambda row: (
+                        row["lap_start_time"],
+                        row.get("lap_number", 0),
+                    ),
+                )
+            else:
+                currentRow = min(
+                    driverRows,
+                    key=lambda row: (
+                        row.get("lap_start_time")
+                        if isinstance(row.get("lap_start_time"), (int, float))
+                        else float("inf"),
+                        row.get("lap_number", 0),
+                    ),
+                )
+                currentRow = {**currentRow, "_not_started": True}
+
+            isDnf = (
+                self.__driverStatuses.get(driverCode) == "Retired"
+                and not currentRow.get("_not_started", False)
+                and currentRow.get("lap_number", 0) < self.currentLap
             )
+            driversOnLap.append({**currentRow, "_is_dnf": isDnf})
+            if isDnf:
+                dnfDrivers.add(driverCode)
 
         driversOnLap.sort(
             key=lambda row: (
+                row.get("_is_dnf", False),
                 row.get("position") is None,
-                row.get("position") if row.get("position") is not None else float("inf"),
+                row.get("position")
+                if row.get("position") is not None
+                else float("inf"),
             )
         )
-        self.standingsData = [
-            {
-                "position": row.get("position"),
-                "driverCode": row.get("driver"),
-                "team": row.get("team"),
-                "timeBehind": (
-                    row["lap_start_time"] - self.currentLeaderStartLapTime
-                    if row.get("lap_start_time") is not None
+        # clear standings data
+        self.standingsData = []
+        
+        for position, row in enumerate(driversOnLap, start=1):
+            driverCode = row.get("driver")
+            nameRow = self.dbhandler.getDriverName(
+                driverCode=driverCode,
+                sessionID=self.sessionSelectorVM.currentSessionID,
+            )
+            driverName = nameRow[0] if nameRow else driverCode
+            positionDifference = self.calculatePositionDifference(
+                driverCode, position
+            )
+            lapDeficit = self.currentLap - row.get("lap_number", self.currentLap)
+            if row.get("_not_started", False):
+                timeBehind = "--"
+            elif driverCode in dnfDrivers:
+                timeBehind = "DNF"
+            elif lapDeficit > 0:
+                timeBehind = (
+                    f"+{lapDeficit} LAP"
+                    if lapDeficit == 1
+                    else f"+{lapDeficit} LAPS"
+                )
+            else:
+                lapStartTime = row.get("lap_start_time")
+                timeBehind = (
+                    lapStartTime - self.currentLeaderStartLapTime
+                    if lapStartTime is not None
                     else None
-                ),
-            }
-            for row in driversOnLap
-        ]
+                )
+            self.standingsData.append(
+                {
+                    "position": position,
+                    "positionDifference": positionDifference,
+                    "driverCode": driverCode,
+                    "driverName": driverName,
+                    "team": row.get("team"),
+                    "timeBehind": timeBehind,
+                }
+            )
 
     def searchCurrentLap(self, time: float) -> tuple[int, float, float] | None:
         """_search for current lap of leading driver based on time given_
         Args:
             time (float): _current playback time_
-        
+
         """
         for block in self.__driver_data:
             for lap in block:
@@ -341,11 +587,12 @@ class DriverStandingsViewModel(QObject):
         """
         _helper function to debug data block loader_
         """
-        print(f"data block loaded new data into session data for DriverStandingsVM, length: {sys.getsizeof(self.__driver_data)}")
+        print(
+            f"data block loaded new data into session data for DriverStandingsVM, length: {sys.getsizeof(self.__driver_data)}"
+        )
         for i in self.__driver_data:
             print(i[0])
-        #print(f"{self.__driver_data}")
-
+        # print(f"{self.__driver_data}")
 
     def __dataBlockLoaded(self, newData: list):
         """_this loads the data block into the list as a whole block not as an individual level_
@@ -354,6 +601,22 @@ class DriverStandingsViewModel(QObject):
             newData (list): _data block to be appended_
         """
         self.__driver_data.append(newData)
+        for row in newData:
+            driverCode = row.get("driver")
+            lapNumber = row.get("lap_number")
+            lapStartTime = row.get("lap_start_time")
+            if (
+                driverCode is None
+                or not isinstance(lapNumber, int)
+                or not isinstance(lapStartTime, (int, float))
+            ):
+                continue
+
+            lapStarts = self.__driverLapStartsByDriver.setdefault(driverCode, [])
+            lapStart = (float(lapStartTime), lapNumber)
+            lapIndex = bisect_right(lapStarts, lapStart)
+            if lapIndex == 0 or lapStarts[lapIndex - 1] != lapStart:
+                lapStarts.insert(lapIndex, lapStart)
         return
 
     def onDriverToggled(self, driverCode: str) -> bool:
@@ -362,6 +625,13 @@ class DriverStandingsViewModel(QObject):
 
     def getFocusDrivers(self) -> set:
         return self.focusDriverVM.focusedDrivers
-    
-    # NOTE: Depriciate
-    
+
+    def calculatePositionDifference(self, driverCode: str, currentPosition: int) -> int:
+        for block in self.__driver_data:
+            for row in block:
+                if row.get("driver") == driverCode and row.get("lap_number") == 1:
+                    startingPosition = row.get("position")
+                    if startingPosition is not None:
+                        return startingPosition - currentPosition
+
+        return 0
