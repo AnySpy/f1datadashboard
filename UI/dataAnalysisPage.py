@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt, Signal, QPointF, QSize
 from PySide6.QtGui import QPainter, QMouseEvent, QResizeEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from graphs.placement_over_time import placement_figure_for_session
+from graphs.wet_weather_comparison import build_wet_weather_figure
 from graphs.predicted_vs_actual_pitstops import build_pit_stop_comparison_figure
 from graphs.predicted_vs_actual_laps import lap_comparison_figure_for_session
 from graphs.ai_race_insights import build_ai_race_insights_figure
@@ -307,7 +308,7 @@ class GraphCanvasContainer(QWidget):
         self._z_counter = 0
 
         # ! Graphs can be put in here following this format IFF they're implemented with FigureCanvasQTAgg in mind (like the Placement over Time graph is)
-
+        # selects current race in the sessionSelector
         self.graph_factories = {
             "Placement over Time": lambda: FigureCanvasQTAgg(
                 placement_figure_for_session(self.current_session_id)
@@ -332,6 +333,8 @@ class GraphCanvasContainer(QWidget):
                 build_ai_race_insights_figure(
                     self.current_session_id, dbhandler=self.dbhandler
                 )[0]
+            "Wet-Weather Driver Comparison": lambda: FigureCanvasQTAgg(
+                build_wet_weather_figure(self.current_session_id)
             ),
         }
               
@@ -432,6 +435,22 @@ class GraphCanvasContainer(QWidget):
                 live_panel.set_session(session_id)
 
     # TODO: For some reason, on startup, the label ends up in the middle left of the view? I'm not really sure what the deal is.
+        wet_proxy = self.active_graphs.get(
+            "Wet-Weather Driver Comparison"
+        )
+        if wet_proxy is not None:
+            container = wet_proxy.widget()
+            canvas = (
+                container.findChild(FigureCanvasQTAgg)
+                if container is not None else None
+            )
+            if canvas is not None:
+                new_figure = build_wet_weather_figure(session_id)
+                canvas.figure = new_figure
+                new_figure.set_canvas(canvas)
+                canvas.draw_idle()
+
+    # TODO: For some reason, on startup, the label ends up in the middle left of the view? I'm not really sure what the deal is. 
     # TODO:     I'm ignoring it, but it might be something to look at later.
     def _update_empty_state(self):
         is_empty = len(self.active_graphs) == 0
