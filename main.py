@@ -72,6 +72,7 @@ class MainWindow(QMainWindow):
         self.focusDriverVM = FocusDriverVM(
             signals=self.blockLoaderSignals,
             playControlsVM=self.playControlsVM,
+            sessionSelectorVM=self.sessionSelectorVM,
         )
         self.driverStandingsVM = DriverStandingsViewModel(
             playControlsVM=self.playControlsVM,

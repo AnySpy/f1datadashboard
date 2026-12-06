@@ -165,10 +165,14 @@ class FocusDriverVM(QObject):
         return self.__currentFocusedDriversLoaded
 
     def __init__(
-        self, signals: BlockLoaderWorkerSignals, playControlsVM: PlayControlsVM
+        self,
+        signals: BlockLoaderWorkerSignals,
+        playControlsVM: PlayControlsVM,
+        sessionSelectorVM: SessionSelectorVM,
     ):
         super().__init__()
         self.dbHandler = DBhandler()
+        self.sessionSelectorVM = sessionSelectorVM
         self.focusedDrivers: set[str] = set()
         # NOTE: review this 
         self.currentData: list[dict] = []
@@ -176,16 +180,24 @@ class FocusDriverVM(QObject):
         # formatting the data for easy reading NOTE: review this
         self.telemetryTimesByDriver: dict[str, list[float]] = {}
         self.telemetryByDriver: dict[str, list[dict]] = {}
+        self.lapStartsByDriver: dict[str, list[float]] = {}
+        self.lapEndsByDriver: dict[str, list[float | None]] = {}
+        self.lapEndTimesByDriver: dict[str, list[float]] = {}
+        self.fastestLapPrefixByDriver: dict[str, list[float]] = {}
 
         self.dataBlockSignals = signals
         self.dataBlockSignals.driverTelemBlockChanged.connect(self.__dataBlockLoaded)
         # NOTE: remove this by release day
         self.dataBlockSignals.finished_signal.connect(self.printLogger)
         self.lastUpdateTime: float = 0.00
+        self.currentTime: float = 0.00
         # connect the playcontrolsVM to run the __clockTick function
         playControlsVM.updatedTime.connect(self.__clockTick)
         # this is to smooth the animations to 30 frames a second
         self.clockLimiter: float = 1 / 30
+        self.sessionSelectorVM.currentSessionIDChanged.connect(
+            self.__onSessionChanged
+        )
 
     def clearData(self):
         """_clear data held in local vars_
@@ -196,6 +208,39 @@ class FocusDriverVM(QObject):
         self.telemetryTimesByDriver.clear()
         self.telemetryByDriver.clear()
         self.lastUpdateTime = 0.00
+        self.currentTime = 0.00
+        self.currentDataChanged.emit(self.currentData)
+
+    def __onSessionChanged(self, sessionID: int) -> None:
+        self.lapStartsByDriver.clear()
+        self.lapEndsByDriver.clear()
+        self.lapEndTimesByDriver.clear()
+        self.fastestLapPrefixByDriver.clear()
+        if sessionID <= 0:
+            return
+
+        completedLapsByDriver: dict[str, list[tuple[float, float]]] = {}
+        for driverCode, lapTime, lapStart, lapEnd in (
+            self.dbHandler.getDriverLapData(sessionID)
+        ):
+            driverCode = driverCode.strip().upper()
+            if lapStart is not None:
+                self.lapStartsByDriver.setdefault(driverCode, []).append(lapStart)
+                self.lapEndsByDriver.setdefault(driverCode, []).append(lapEnd)
+            if lapTime is not None and lapEnd is not None:
+                completedLapsByDriver.setdefault(driverCode, []).append(
+                    (lapEnd, lapTime)
+                )
+
+        for driverCode, lapTimes in completedLapsByDriver.items():
+            lapTimes.sort()
+            bestTime = float("inf")
+            for lapEnd, lapTime in lapTimes:
+                bestTime = min(bestTime, lapTime)
+                self.lapEndTimesByDriver.setdefault(driverCode, []).append(lapEnd)
+                self.fastestLapPrefixByDriver.setdefault(driverCode, []).append(
+                    bestTime
+                )
 
     def __clockTick(self, currentTime: float):
         """_helper function to update the data being sent to the UI_
@@ -203,7 +248,7 @@ class FocusDriverVM(QObject):
         Args:
             currentTime (float): _playbackVM's current time value_
         """
-        # for each driver in self.focusedDrivers grab data from table
+        self.currentTime = currentTime
         if len(self.focusedDrivers) > 0:
             if (currentTime < self.lastUpdateTime - self.clockLimiter) or (
                 currentTime > (self.lastUpdateTime + self.clockLimiter)
@@ -239,6 +284,8 @@ class FocusDriverVM(QObject):
                 float(sampleTime)
             )
             self.telemetryByDriver.setdefault(driverCode, []).append(sample)
+        if self.focusedDrivers:
+            self.updateCurrentData(self.currentTime)
         return
 
     def getDriverPositionsAtTime(self, currentTime: float) -> dict[str, dict]:
@@ -313,9 +360,43 @@ class FocusDriverVM(QObject):
                 driverCode=driverCode,
             )
             if driverData is not None:
+                driverKey = driverCode.strip().upper()
+                driverData = dict(driverData)
+                driverData["fastest_lap_seconds"] = self._fastestLapAtTime(
+                    driverKey, currentTime
+                )
+                driverData["current_lap_seconds"] = self._currentLapTime(
+                    driverKey, currentTime
+                )
                 self.currentData.append(driverData)
         self.lastUpdateTime = currentTime
         self.currentDataChanged.emit(self.currentData)
+
+    def _currentLapTime(self, driverCode: str, currentTime: float) -> float | None:
+        lapStarts = self.lapStartsByDriver.get(driverCode)
+        if not lapStarts:
+            return None
+
+        lapIndex = bisect_right(lapStarts, currentTime) - 1
+        if lapIndex < 0:
+            return None
+
+        lapEnd = self.lapEndsByDriver[driverCode][lapIndex]
+        if lapEnd is not None and currentTime >= lapEnd:
+            return None
+        return max(0.0, currentTime - lapStarts[lapIndex])
+
+    def _fastestLapAtTime(
+        self, driverCode: str, currentTime: float
+    ) -> float | None:
+        lapEndTimes = self.lapEndTimesByDriver.get(driverCode)
+        if not lapEndTimes:
+            return None
+
+        lapIndex = bisect_right(lapEndTimes, currentTime) - 1
+        if lapIndex < 0:
+            return None
+        return self.fastestLapPrefixByDriver[driverCode][lapIndex]
 
     def searchDriverTelemetry(self, time: float, driverCode: str) -> dict | None:
         """reroute this function to the helper function _driverTelemetryAtTime"""
@@ -328,6 +409,7 @@ class FocusDriverVM(QObject):
         if driverToToggle in self.focusedDrivers:
             # driver is in set remove from set
             self.focusedDrivers.remove(driverToToggle)
+            self.updateCurrentData(self.currentTime)
             return False
         else:
             # if not in focused drivers attempt to add
@@ -336,6 +418,7 @@ class FocusDriverVM(QObject):
                 return False
             # add driver to set
             self.focusedDrivers.add(driverToToggle)
+            self.updateCurrentData(self.currentTime)
             return True
 
 
@@ -358,6 +441,10 @@ class DriverStandingsViewModel(QObject):
     @property
     def focused_driver_changed(self):
         return self.__focused_driver_loaded
+
+    @property
+    def lapProgress(self) -> str:
+        return f"{self.currentLap} / {self.totalLaps}"
 
     def __init__(
         self,
@@ -388,11 +475,15 @@ class DriverStandingsViewModel(QObject):
         self.currentLeaderEndLapTime: float = 0.00
         self.currentLeaderStartLapTime: float = 0.00
         self.currentLap: int = 0
+        self.totalLaps: int = 0
         self.currentTime: float = 0.0
         # session ID
         self.__driverResultSessionID: int | None = None
         # final check
         self.__driverStatuses: dict[str, str | None] = {}
+        self.sessionSelectorVM.currentSessionIDChanged.connect(
+            self.__onSessionChanged
+        )
         
     def clearData(self):
         """
@@ -409,6 +500,25 @@ class DriverStandingsViewModel(QObject):
         self.currentTime = 0.0
         self.__driverResultSessionID = None
         self.__driverStatuses.clear()
+
+    def __onSessionChanged(self, sessionID: int) -> None:
+        self.currentLap = 0
+        if sessionID <= 0:
+            self.totalLaps = 0
+            return
+
+        sessionData = self.dbhandler.getDataFromTable(
+            tableName="sessions",
+            searchBy="first_entry",
+            searchData=sessionID,
+            attributeNameTuple=("total_laps",),
+            sessionID=sessionID,
+        )
+        self.totalLaps = (
+            int(sessionData[0])
+            if sessionData is not None and sessionData[0] is not None
+            else 0
+        )
 
     def __onClockUpdate(self, newTime: float):
         """_clock tick update helper function_

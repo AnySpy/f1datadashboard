@@ -1,4 +1,5 @@
 # basic test application
+import math
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -722,11 +723,20 @@ class DriverStandings(Card):
         super().__init__()
         self.driverStandingsVM = driverStandingsVM
         layout = QVBoxLayout(self)
+        titleLayout = QHBoxLayout()
         title = QLabel("Driver Standings")
         title.setStyleSheet(
             f"background: transparent; color: {theme.primaryText}; font-weight: bold;"
         )
-        layout.addWidget(title)
+        titleLayout.addWidget(title)
+
+        self.lapProgressLabel = QLabel(self.driverStandingsVM.lapProgress)
+        self.lapProgressLabel.setStyleSheet(
+            f"background: transparent; color: {theme.secondaryText};"
+        )
+        titleLayout.addWidget(self.lapProgressLabel)
+        titleLayout.addStretch()
+        layout.addLayout(titleLayout)
 
         self.standingsList = QVBoxLayout()
         self.standingsList.setContentsMargins(0, 0, 0, 0)
@@ -744,8 +754,12 @@ class DriverStandings(Card):
 
         self._showEmptyState()
         self.driverStandingsVM.standings_changed.connect(self.standingsBuilder)
+        self.driverStandingsVM.sessionSelectorVM.currentSessionIDChanged.connect(
+            lambda _sessionID: self._updateLapProgress()
+        )
 
     def standingsBuilder(self, standingsList: list):
+        self._updateLapProgress()
         self._clearStandings()
         if not standingsList:
             self._showEmptyState()
@@ -776,6 +790,9 @@ class DriverStandings(Card):
             )
             self.standingsList.addWidget(driverCard)
         self.standingsList.addStretch()
+
+    def _updateLapProgress(self) -> None:
+        self.lapProgressLabel.setText(self.driverStandingsVM.lapProgress)
 
     def _clearStandings(self) -> None:
         while self.standingsList.count():
@@ -1007,6 +1024,8 @@ class DriverTelemetry(Card):
         if not data:
             self.driverRow.driverBadge.setText("No Driver")
             self.driverRow.competitorLabel.setText("Closest Competitor | --")
+            self.driverRow.fastestLap[1].setText("--")
+            self.driverRow.currentLapTime[1].setText("--")
             self.dataRow.speedCard.setValue("--")
             self.dataRow.gearCard.setValue("--")
             self.dataRow.rpmCard.setValue("--")
@@ -1021,6 +1040,12 @@ class DriverTelemetry(Card):
         self.driverRow.competitorLabel.setText(
             "Closest Competitor | "
             + (f"{distance:.1f}" if isinstance(distance, (int, float)) else "--")
+        )
+        self.driverRow.fastestLap[1].setText(
+            self._formatLapTime(data.get("fastest_lap_seconds"))
+        )
+        self.driverRow.currentLapTime[1].setText(
+            self._formatLapTime(data.get("current_lap_seconds"))
         )
         self.dataRow.speedCard.setValue(self._formatValue(data.get("speed")))
         self.dataRow.gearCard.setValue(self._formatValue(data.get("gear")))
@@ -1044,6 +1069,17 @@ class DriverTelemetry(Card):
         if isinstance(value, float):
             return f"{value:.0f}"
         return str(value)
+
+    @staticmethod
+    def _formatLapTime(value) -> str:
+        if (
+            not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            return "--"
+        minutes, seconds = divmod(int(value + 0.5), 60)
+        return f"{minutes}:{seconds:02d}"
 
 
 class SessionSelector(Card):

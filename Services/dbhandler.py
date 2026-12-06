@@ -1282,6 +1282,29 @@ class DBhandler:
         ).fetchone()
         return None if row is None or row[0] is None else float(row[0])
 
+    def getDriverLapData(
+        self, session_id: int
+    ) -> list[tuple[str, float | None, float | None, float | None]]:
+        """Return each driver's lap time and session-time boundaries."""
+        rows = self.conn.execute(
+            """
+            SELECT driver, lap_time_seconds, lap_start_time, lap_end_time
+            FROM laps
+            WHERE session_id = ? AND driver IS NOT NULL
+            ORDER BY driver, lap_start_time
+            """,
+            (session_id,),
+        ).fetchall()
+        return [
+            (
+                str(driver),
+                _to_float(lap_time),
+                _to_float(lap_start),
+                _to_float(lap_end),
+            )
+            for driver, lap_time, lap_start, lap_end in rows
+        ]
+
     def getRaceMarkerTimes(self, session_id: int) -> tuple[float | None, float | None]:
         row = self.conn.execute(
             """
