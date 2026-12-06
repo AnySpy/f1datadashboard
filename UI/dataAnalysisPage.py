@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt, Signal, QPointF, QSize
 from PySide6.QtGui import QPainter, QMouseEvent, QResizeEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from graphs.placement_over_time import placement_figure_for_session
+from graphs.tyre_strategy import build_tyre_strategy_figure
 from graphs.wet_weather_comparison import build_wet_weather_figure
 from graphs.predicted_vs_actual_pitstops import build_pit_stop_comparison_figure
 from graphs.predicted_vs_actual_laps import lap_comparison_figure_for_session
@@ -311,6 +312,9 @@ class GraphCanvasContainer(QWidget):
         # ! Graphs can be put in here following this format IFF they're implemented with FigureCanvasQTAgg in mind (like the Placement over Time graph is)
         # selects current race in the sessionSelector
         self.graph_factories = {
+            "Tyre Strategy by Driver": lambda: FigureCanvasQTAgg(
+                build_tyre_strategy_figure(self.current_session_id)
+            ),
             "Placement over Time": lambda: FigureCanvasQTAgg(
                 placement_figure_for_session(self.current_session_id)
             ),
