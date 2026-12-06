@@ -15,8 +15,8 @@ def main():
     parser.add_argument("--drivers", nargs="+", default=["VER", "PER", "ALO", "HAM"])
     args = parser.parse_args()
 
-    fastf1.Cache.enable_cache("Services/f1_cache")
-    fastf1.Cache.offline_mode(True)
+    #fastf1.Cache.enable_cache("Services/f1_cache")
+    #fastf1.Cache.offline_mode(True)
 
     session = fastf1.get_session(args.year, args.race, "R")
     session.load(

@@ -8,10 +8,7 @@ from PySide6.QtCore import QObject, Signal, QRunnable
 import sys
 import subprocess
 
-"""
-    TODO: 
-        - If f1cache contains > 5 items delete last used item
-"""
+
 
 fastf1.logger.set_log_level("DEBUG")
 
@@ -71,6 +68,10 @@ def get_race(year: int, event_name: str, type: str = "R") -> int | None:
         new_session_id = handler.loadSessionIntoDB(
             fastf1.get_session(year, event_name, type)
         )
+        # Keep the new session most-recently-used and enforce the 10-slot cache.
+        if new_session_id is not None:
+            handler.markSessionUsed(new_session_id)
+            handler.enforceSessionCacheLimit()
     finally:
         handler.close()
 

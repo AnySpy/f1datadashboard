@@ -78,21 +78,30 @@ class SessionSelectorVM(QObject):
                 eventName=sessionInfoDict["event_name"],
                 sessionType=sessionInfoDict["session_type"],
             )
-            # self.__updateCurrentSessionID(newSessionID= newSessionID)
-            self.__onSessionReady(newSessionID)
-        else:
-            self.pendingSessionInfo = sessionInfoDict
-            # start loading race data from api
-            worker = GetRaceWorker(
-                sessionInfoDict["year"], sessionInfoDict["event_name"]
-            )
-            # after the race is done downloading start loading needed data into memory
-            worker.signal.finished_signal.connect(self.__onDownloadFinished)
-            self.thread_pool.start(worker)
-            # newSessionID = self.__createSessionInstance(self.__updateCurrentSessionID)
+            if newSessionID != -1 and self.dbHandler.markSessionUsed(newSessionID):
+                self.__onSessionReady(newSessionID)
+                return
+
+        self.pendingSessionInfo = sessionInfoDict
+        # start loading race data from api
+        worker = GetRaceWorker(sessionInfoDict["year"], sessionInfoDict["event_name"])
+        # after the race is done downloading start loading needed data into memory
+        worker.signal.finished_signal.connect(self.__onDownloadFinished)
+        self.thread_pool.start(worker)
+        # newSessionID = self.__createSessionInstance(self.__updateCurrentSessionID)
 
     def __onDownloadFinished(self):
         info = self.pendingSessionInfo
+
+        self.localSessions = self.dbHandler.getSessionsFromDB()
+        downloaded_keys = {
+            (session["year"], session["event_name"], session["session_type"])
+            for session in self.localSessions
+        }
+        for session in self.availableList:
+            key = (session["year"], session["event_name"], session["session_type"])
+            session["downloaded"] = key in downloaded_keys
+        self.availableListChanged.emit(self.availableList)
 
         sessionID = self.dbHandler.getSessionID(
             tableName="sessions",
