@@ -112,8 +112,8 @@ def build_ai_race_insights_figure(session_id: int, db_path=None, dbhandler=None)
     handles, labels = ax.get_legend_handles_labels()
     legend = fig.legend(
         handles, labels,
-        loc="upper right",
-        bbox_to_anchor=(0.98, 0.93),
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.98),
         ncol=2,
         frameon=False,
     )
@@ -123,7 +123,7 @@ def build_ai_race_insights_figure(session_id: int, db_path=None, dbhandler=None)
     fig.subplots_adjust(
         left=0.14,
         right=0.97,
-        top=0.83,
+        top=0.77,
         bottom=0.13,
     )
     return fig, predictions
