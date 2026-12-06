@@ -52,7 +52,7 @@ def build_tyre_strategy_figure(session_id, db_path=DB_PATH):
 
         laps = db.execute(
             """
-            SELECT driver, lap_number, compound
+            SELECT driver, lap_number, compound, tyre_life, is_pit_lap
             FROM laps
             WHERE session_id = ?
               AND lap_number IS NOT NULL
@@ -74,10 +74,10 @@ def build_tyre_strategy_figure(session_id, db_path=DB_PATH):
 
     driver_laps = defaultdict(list)
 
-    for driver, lap_number, compound in laps:
+    for driver, lap_number, compound, tyre_life, is_pit_lap in laps:
         compound = str(compound or "UNKNOWN").upper()
         driver_laps[str(driver)].append(
-            (int(lap_number), compound)
+            (int(lap_number), compound, tyre_life, bool(is_pit_lap))
         )
 
     drivers = sorted(driver_laps)
@@ -90,6 +90,9 @@ def build_tyre_strategy_figure(session_id, db_path=DB_PATH):
         start = records[0][0]
         end = start
         current_compound = records[0][1]
+        previous_life = records[0][2]
+        previous_pit = records[0][3]
+        same_compound_starts = []
 
         def draw_stint(first, last, compound):
             color = TYRE_COLORS.get(
@@ -106,18 +109,43 @@ def build_tyre_strategy_figure(session_id, db_path=DB_PATH):
 
             used_compounds.add(compound)
 
-        for lap_number, compound in records[1:]:
+        for lap_number, compound, tyre_life, is_pit_lap in records[1:]:
+            fresh_same_compound = (
+                compound == current_compound
+                and previous_life is not None
+                and tyre_life is not None
+                and tyre_life < previous_life
+                and (previous_pit or is_pit_lap)
+            )
+
             if (
                 compound != current_compound
                 or lap_number != end + 1
+                or fresh_same_compound
             ):
                 draw_stint(start, end, current_compound)
+
+                if fresh_same_compound:
+                    same_compound_starts.append(lap_number)
+
                 start = lap_number
                 current_compound = compound
 
             end = lap_number
+            previous_life = tyre_life
+            previous_pit = is_pit_lap
 
         draw_stint(start, end, current_compound)
+
+        for boundary in same_compound_starts:
+            ax.vlines(
+                boundary - 0.5,
+                row - 0.38,
+                row + 0.38,
+                colors=BACKGROUND,
+                linewidth=3,
+                zorder=5,
+            )
         maximum_lap = max(maximum_lap, end)
 
     ax.set_yticks(range(len(drivers)))
