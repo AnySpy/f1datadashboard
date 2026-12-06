@@ -1,5 +1,5 @@
 
-"""Recover missing timestamps for selected 2023-2024 wet races.
+"""Recover missing lap timestamps for 2024 wet-weather races.
 
 Usage:
     python scripts/recover_weather_timestamps.py
@@ -27,7 +27,8 @@ def db_connection(*args, **kwargs):
         with db:
             yield db
 
-
+# ? this looks good but why are you building db functions in this file
+# this file already imports the db_path from the dbhandler so why not just make this function in the dbhandler then import the function
 def recover(db_path, apply=False):
     source = Path(db_path).resolve()
 
@@ -38,34 +39,21 @@ def recover(db_path, apply=False):
         f"file:{source.as_posix()}?mode=ro", uri=True
     ) as db:
         sessions = db.execute("""
-            SELECT session_id, year, event_name
+            SELECT session_id, event_name
             FROM sessions
-            WHERE year IN (2023, 2024) AND session_type = 'Race'
+            WHERE year = 2024 AND session_type = 'Race'
         """).fetchall()
 
         targets = [
-            (sid, year, name)
-            for sid, year, name in sessions
-            if (
-                year == 2023
-                and (
-                    "monaco grand prix" in name.casefold()
-                    or "dutch grand prix" in name.casefold()
-                )
-            )
-            or (
-                year == 2024
-                and (
-                    "british grand prix" in name.casefold()
-                    or "canadian grand prix" in name.casefold()
-                    or "paulo grand prix" in name.casefold()
-                )
-            )
+            (sid, name)
+            for sid, name in sessions
+            if "canadian grand prix" in name.casefold()
+            or "paulo grand prix" in name.casefold()
         ]
 
         updates_by_session = {}
 
-        for sid, year, name in targets:
+        for sid, name in targets:
             stored = db.execute("""
                 SELECT driver, lap_number, lap_time_seconds,
                        lap_start_time, lap_end_time
@@ -92,7 +80,7 @@ def recover(db_path, apply=False):
 
             print(f"Checking {name}...")
 
-            session = fastf1.get_session(year, name, "R")
+            session = fastf1.get_session(2024, name, "R")
             session.load(
                 telemetry=False,
                 weather=False,
