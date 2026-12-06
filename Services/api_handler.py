@@ -93,6 +93,18 @@ def _get_event_names(schedule: EventSchedule) -> pd.Series | None:
 # NOTE: clean up function
 def isTokenValid() -> bool | None:
     """True = valid token, False = needs login, None = couldn't tell."""
+    if getattr(sys, "frozen", False):
+        try:
+            import fastf1
+
+            auth = getattr(fastf1, "auth", None)
+            if auth is not None and hasattr(auth, "get_token_status"):
+                status = auth.get_token_status()
+                return bool(status)
+        except Exception:
+            return None
+        return False
+
     try:
         result = subprocess.run(
             [sys.executable, "-m", "fastf1", "auth", "f1tv", "--status"],
