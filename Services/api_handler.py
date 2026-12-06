@@ -11,7 +11,7 @@ import subprocess
 
 
 fastf1.logger.set_log_level("DEBUG")
-
+fastf1.Cache.set_disabled()
 
 class APIWorkerSignal(QObject):
     __finished = Signal(int)

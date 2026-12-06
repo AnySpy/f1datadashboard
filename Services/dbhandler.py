@@ -1822,6 +1822,18 @@ class DBhandler:
         )
         return {"year": int(metadata[0]), "event_name": str(metadata[1])}, frame
 
+    def getWeatherSamples(self, session_id: int) -> list[tuple]:
+        """Return the recorded weather samples for a session in insertion order."""
+        return self.conn.execute(
+            """
+            SELECT air_temp, rainfall, sample_time
+            FROM weather
+            WHERE session_id = ?
+            ORDER BY weather_id
+            """,
+            (session_id,),
+        ).fetchall()
+
     def getSessionDrivers(self, session_id: int) -> list[tuple[str, str | None]]:
         """Gets a list of drivers and colors for those drivers.
 

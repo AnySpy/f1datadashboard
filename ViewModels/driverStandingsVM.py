@@ -318,6 +318,9 @@ class FocusDriverVM(QObject):
 
         samples = self.telemetryByDriver[targetDriver]
         previous = samples[sampleIndex]
+        if previous.get("x_pos") == 0 and previous.get("y_pos") == 0:
+            return None
+
         nextIndex = sampleIndex + 1
         if nextIndex >= len(samples):
             return previous
@@ -335,6 +338,8 @@ class FocusDriverVM(QObject):
         interpolated = previous.copy()
         interpolated["session_time"] = currentTime
         nextSample = samples[nextIndex]
+        if nextSample.get("x_pos") == 0 and nextSample.get("y_pos") == 0:
+            return previous
         for field in INTERPOLATED_TELEMETRY_FIELDS:
             previousValue = previous.get(field)
             nextValue = nextSample.get(field)
