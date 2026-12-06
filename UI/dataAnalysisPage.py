@@ -333,6 +333,7 @@ class GraphCanvasContainer(QWidget):
                 build_ai_race_insights_figure(
                     self.current_session_id, dbhandler=self.dbhandler
                 )[0]
+            ),
             "Wet-Weather Driver Comparison": lambda: FigureCanvasQTAgg(
                 build_wet_weather_figure(self.current_session_id)
             ),
