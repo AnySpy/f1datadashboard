@@ -604,19 +604,19 @@ class HomePage(QWidget):
         for column in (0, 1, 2):
             gridLayout.setColumnStretch(column, 1)
         # create the simulation frame
-        driverSimFrame = DriverSIM(
+        self.driverSimFrame = DriverSIM(
             trackStatus=self.trackStatusController,
             playControlsController=self.playControlsController,
             sessionSelectorVM=self.sessionSelectorController,
             focusDriverVM=self.focusDriverVM,
         )
-        gridLayout.addWidget(driverSimFrame, 1, 0, 3, 2)
+        gridLayout.addWidget(self.driverSimFrame, 1, 0, 3, 2)
         # create the session selector
-        sessionFrame = SessionSelector(sessionSelectorViewModel, conectivityViewModel)
-        gridLayout.addWidget(sessionFrame, 0, 0, 1, 2)
+        self.sessionFrame = SessionSelector(sessionSelectorViewModel, conectivityViewModel)
+        gridLayout.addWidget(self.sessionFrame, 0, 0, 1, 2)
         # create the driver placement UI
-        driverStandingsFrame = DriverStandings(driverStandingsVM=self.driverStandingsVM)
-        gridLayout.addWidget(driverStandingsFrame, 0, 2, 4, 2)
+        self.driverStandingsFrame = DriverStandings(driverStandingsVM=self.driverStandingsVM)
+        gridLayout.addWidget(self.driverStandingsFrame, 0, 2, 4, 2)
         # create the focussed driver telemetry card
         self.driverTelemetryCards = [DriverTelemetry(), DriverTelemetry()]
         for row, telemetryCard in enumerate(self.driverTelemetryCards, start=4):

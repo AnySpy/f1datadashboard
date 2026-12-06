@@ -10,11 +10,13 @@ from PySide6.QtWidgets import (
     QLabel,
 )
 from PySide6.QtGui import QPalette, Qt
+from PySide6.QtCore import QSettings, QTimer
 
 from UI.home import HomePage
 from UI.dataAnalysisPage import GraphCanvasContainer
 from UI.driverProfiles import DriverProfiles
 from UI.login import LoginPage
+from UI.tutorial import TutorialOverlay, TutorialStep
 
 # Import VMs
 """
@@ -99,6 +101,7 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar(
             self.switch_page, self.conectivityVM, self.sessionSelectorVM
         )
+        self.sidebar.helpButton.clicked.connect(self.startTutorial)
         # changed the 1st self to try to pass down currentPageIndx
         self.home = HomePage(
             trackStatusViewModel=self.trackStatusVM,
@@ -150,6 +153,45 @@ class MainWindow(QMainWindow):
             self.sessionSelectorVM.userLoggedIn = False
             self.sessionSelectorVM.onLoggedIn(False)
 
+    def buildTutorialSteps(self) -> list[TutorialStep]:
+        return [
+            TutorialStep("Welcome!", "This quick tour shows you around. Use Next/Back or the arrow keys, and Esc to skip.",
+                     before=lambda: self.switch_page(0)),
+            TutorialStep("Navigation", "Switch between the race simulation, graphs, and driver profiles here.",
+                        target=lambda: self.sidebar),
+            TutorialStep("Pick a session", "Choose a year and event. Online sessions need an F1TV login (the Login box above).",
+                        target=lambda: self.home.sessionFrame),
+            TutorialStep("Race simulation", "Cars move around the track using F1TV data.",
+                        target=lambda: self.home.driverSimFrame),
+            TutorialStep("Playback controls", "Play/pause, change speed, or drag the scrubber. S and F mark the race start and finish.",
+                        target=lambda: self.home.driverSimFrame.playControlsUI),
+            TutorialStep("Driver standings", "Click up to two drivers to focus them and see their live telemetry.",
+                        target=lambda: self.home.driverStandingsFrame),
+            TutorialStep("Telemetry", "Speed, gear, RPM, throttle, brakes and DRS for your focused drivers.",
+                        target=lambda: self.home.driverTelemetryCards[0]),
+            TutorialStep("Data analysis", "Add graphs from this dropdown. Drag them by the header and resize from the corner.",
+                        target=lambda: self.settings.dropdown,
+                        before=lambda: self.switch_page(1)),
+            TutorialStep("Driver profiles", "Click a driver for their bio and stats. Try toggling career/seasonal mode and comparing drivers for further data.",
+                        target=lambda: self.driverProfiles.nav_bar,
+                        before=lambda: self.switch_page(2)),
+            TutorialStep("You're set!", "Reopen this tour anytime with the Help button at the bottom of the sidebar.",
+                        before=lambda: self.switch_page(0)),
+        ]
+
+    def startTutorial(self):
+        # ? Checks if the tutorial is already running
+        if getattr(self, "tutorial", None) is not None:
+            return
+        self.tutorial = TutorialOverlay(self.centralWidget(), self.buildTutorialSteps())
+        self.tutorial.finished.connect(self._onTutorialFinished)
+        self.tutorial.start()
+
+    def _onTutorialFinished(self):
+        self.tutorial = None
+        QSettings().setValue("tutorial/completed", True)
+        self.switch_page(0)
+
 
 """
 @brief Create a sidebar menu that appears on the left side of the screen
@@ -175,27 +217,26 @@ class Sidebar(QFrame):
         )
 
         self.layout = QVBoxLayout(self)
-        self.layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        # self.layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         self.loginButton = LoginButton(
             connectivityVM=connectivityVM, sessionSelectorVM=sessionSelectorVM
         )
         self.layout.addWidget(self.loginButton)
-        changePageBtn = QPushButton("Home")
-        # removes window auto focussing to this button on launch
-        changePageBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        changePageBtn.clicked.connect(lambda: switch_page(0))
-        self.layout.addWidget(changePageBtn)
 
-        changePageBtn = QPushButton("Data Analysis")
-        changePageBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        changePageBtn.clicked.connect(lambda: switch_page(1))
-        self.layout.addWidget(changePageBtn)
+        self.homeBtn = QPushButton("Home")
+        self.analysisBtn = QPushButton("Data Analysis")
+        self.profilesBtn = QPushButton("Driver Profiles")
+        for btn, idx in ((self.homeBtn, 0), (self.analysisBtn, 1), (self.profilesBtn, 2)):
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.clicked.connect(lambda _=False, i=idx: switch_page(i))
+            self.layout.addWidget(btn)
 
-        changePageBtn = QPushButton("Driver Profiles")
-        changePageBtn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        changePageBtn.clicked.connect(lambda: switch_page(2))
-        self.layout.addWidget(changePageBtn)
+        self.layout.addStretch(1)
+
+        self.helpButton = QPushButton("? Help")
+        self.helpButton.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.layout.addWidget(self.helpButton)
 
     def removeLoginButton(self):
         self.layout.removeWidget(self.loginButton)
@@ -263,17 +304,26 @@ class LoginButton(QFrame):
 
 def _main():
     app = QApplication(sys.argv)
+
+    # ? Feel free to change this as you need :D
+    # ? I just set it as Dylan's name since he has talked about working on the project in the future
+    app.setOrganizationName("DylanLammert")
+    app.setApplicationName("F1DataAnalysis")
+
     # TODO: work on loading correct font
     # Theme.loadFonts()
     # app.setFont(Theme.fontStyles.qfont())
     # ! The app will not load without this. It needs to have a race loaded into the DB or everything breaks.
-    if not Path("./f1_data.db"):
+    if not Path("./f1_data.db").exists():
         create_schema()
         get_race(2026, "Japanese Grand Prix", "R")
 
     window = MainWindow()
     window.showMaximized()
-    window.show()
+
+    if not QSettings().value("tutorial/completed", False, type=bool):
+        QTimer.singleShot(400, window.startTutorial)
+    
     sys.exit(app.exec())
 
 
