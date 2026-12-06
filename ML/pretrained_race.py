@@ -236,7 +236,12 @@ def main():
     parser.add_argument("--model", default=str(MODEL_FILE))
     args = parser.parse_args()
     if args.command == "train":
-        result = train_bundle(db_path=args.db, model_path=args.model)
+        from ML.ensure_training_races import ensure_training_races
+        from Services.database import DB_PATH
+
+        training_db = args.db or DB_PATH
+        ensure_training_races(training_db)
+        result = train_bundle(db_path=training_db, model_path=args.model)
         print(f"Model saved: {args.model}")
         print(f"Training races: {result['training_race_count']}")
         print(f"Historical race snapshots: {len(result['historical'])}")

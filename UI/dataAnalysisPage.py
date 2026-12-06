@@ -15,10 +15,12 @@ from PySide6.QtCore import Qt, Signal, QPointF, QSize
 from PySide6.QtGui import QPainter, QMouseEvent, QResizeEvent
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from graphs.placement_over_time import placement_figure_for_session
+from graphs.tyre_strategy import build_tyre_strategy_figure
 from graphs.wet_weather_comparison import build_wet_weather_figure
 from graphs.predicted_vs_actual_pitstops import build_pit_stop_comparison_figure
 from graphs.predicted_vs_actual_laps import lap_comparison_figure_for_session
 from graphs.ai_race_insights import build_ai_race_insights_figure
+from graphs.wet_weather_comparison import build_wet_weather_figure
 from graphs.graph_factory import Metric, GenericGraphFactory
 from graphs.fuel_telemetry import fuel_figure_for_session
 from Services.dbhandler import DBhandler
@@ -26,6 +28,7 @@ from ViewModels.sessionSelectorVM import SessionSelectorVM
 from UI.Theme import theme
 from UI.aiStrategyPanel import AIStrategyPanel
 from UI.aiWhatIfPanel import AIWhatIfPanel
+from UI.aiLiveRacePanel import AILiveRacePanel
 
 
 class SearchableGraphDropdown(QComboBox):
@@ -201,7 +204,7 @@ class GraphPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("graphPanel")
         self.setStyleSheet("""
-            #graphPanel { 
+            #graphPanel {
                 background-color: #1e1e1e;
                 border: 1px solid #2a2a3c;
                 border-radius: 8px;
@@ -307,8 +310,11 @@ class GraphCanvasContainer(QWidget):
         self._z_counter = 0
 
         # ! Graphs can be put in here following this format IFF they're implemented with FigureCanvasQTAgg in mind (like the Placement over Time graph is)
-
+        # selects current race in the sessionSelector
         self.graph_factories = {
+            "Tyre Strategy by Driver": lambda: FigureCanvasQTAgg(
+                build_tyre_strategy_figure(self.current_session_id)
+            ),
             "Placement over Time": lambda: FigureCanvasQTAgg(
                 placement_figure_for_session(self.current_session_id)
             ),
@@ -325,11 +331,19 @@ class GraphCanvasContainer(QWidget):
             "AI Race Strategy What-If Simulator": lambda: AIWhatIfPanel(
                 self.current_session_id
             ),
+            "AI Live Race Scenario Simulator": lambda: AILiveRacePanel(
+                self.current_session_id, dbhandler=self.dbhandler
+            ),
+            "AI Pre-Race Predictions vs Actual": lambda: FigureCanvasQTAgg(
+                build_ai_race_insights_figure(
+                    self.current_session_id, dbhandler=self.dbhandler
+                )[0]
+            ),
             "Wet-Weather Driver Comparison": lambda: FigureCanvasQTAgg(
                 build_wet_weather_figure(self.current_session_id)
             ),
         }
-              
+
         # ? This handles populating generic graphs into the graphs list.
 
         self.generic = GenericGraphFactory(self.dbhandler)
@@ -417,6 +431,16 @@ class GraphCanvasContainer(QWidget):
             if simulator is not None:
                 simulator.set_session(session_id)
 
+        live_proxy = self.active_graphs.get("AI Live Race Scenario Simulator")
+        if live_proxy is not None:
+            container = live_proxy.widget()
+            live_panel = (
+                container.findChild(AILiveRacePanel) if container is not None else None
+            )
+            if live_panel is not None:
+                live_panel.set_session(session_id)
+
+    # TODO: For some reason, on startup, the label ends up in the middle left of the view? I'm not really sure what the deal is.
         wet_proxy = self.active_graphs.get(
             "Wet-Weather Driver Comparison"
         )
@@ -432,7 +456,7 @@ class GraphCanvasContainer(QWidget):
                 new_figure.set_canvas(canvas)
                 canvas.draw_idle()
 
-    # TODO: For some reason, on startup, the label ends up in the middle left of the view? I'm not really sure what the deal is. 
+    # TODO: For some reason, on startup, the label ends up in the middle left of the view? I'm not really sure what the deal is.
     # TODO:     I'm ignoring it, but it might be something to look at later.
     def _update_empty_state(self):
         is_empty = len(self.active_graphs) == 0
