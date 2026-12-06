@@ -40,11 +40,17 @@ Compare tyre usage during a race with changing weather conditions.
 
 ## Installation
 
+### Executable File
+
+1. download Exe. file under deployements
+2. follow install directions
+
+### Development
 1. Clone the repository.
 2. Open the project folder.
 3. Install the required dependencies:
 
-    python -m pip install -r requirements.txt
+    python -m pip install -r requirements.txt or pip install -r requirements
 
 4. Start the application:
 
@@ -67,4 +73,4 @@ See pull request #154 for the detailed demo setup guide.
 
 The project includes contributions covering data ingestion, database management, interactive UI components, race analytics, and machine learning.
 
-Recent feature work is available in pull requests #152, #153, and #155.
+Updated features live in main, stay tuned to see upcoming features
