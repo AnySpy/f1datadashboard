@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from contextlib import closing
 
@@ -23,11 +24,22 @@ TODO:
     - need to update table functions to reflect changes in sessionSelector
 """
 
-os.makedirs("f1_cache", exist_ok=True)
-fastf1.Cache.enable_cache("f1_cache")
+#os.makedirs("f1_cache", exist_ok=True)
+#fastf1.Cache.enable_cache("f1_cache")
 
 # TODO: Find a permanent location to store the database on the local machine
 DB_PATH = "f1_data.db"
+MAX_CACHED_SESSIONS = 10
+SESSION_DATA_TABLES = (
+    "laps",
+    "drivers",
+    "weather",
+    "trackStatus",
+    "results",
+    "live_driver_telemetry",
+    "circuit_corners_data",
+    "raceControlMessages",
+)
 
 
 # %% Helpers used when inserting FastF1 data ----------------------------------
@@ -47,6 +59,19 @@ def _to_text(value):
 
 def _to_seconds(value):
     return None if pd.isna(value) else value.total_seconds()
+
+
+def _utc_timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _timestamp_from_epoch_ns(value: int) -> str:
+    seconds, nanoseconds = divmod(value, 1_000_000_000)
+    return (
+        datetime.fromtimestamp(seconds, timezone.utc)
+        .replace(microsecond=nanoseconds // 1_000)
+        .isoformat(timespec="microseconds")
+    )
 
 
 def _formatTeamColor(color: str | None) -> str | None:
@@ -290,6 +315,8 @@ class DBhandler:
         existing tables and data are left alone."""
         self._createTables(self.conn)
         self._addMissingColumns()
+        self._migrateLastUsedTimestamps()
+        self.enforceSessionCacheLimit()
         print(f"Schema created at {self.dbPath}")
 
     def _addMissingColumns(self) -> None:
@@ -331,6 +358,24 @@ class DBhandler:
         reference.close()
         self.conn.commit()
 
+    def _migrateLastUsedTimestamps(self) -> None:
+        cursor = self.conn.cursor()
+        rows = cursor.execute(
+            "SELECT session_id, last_used_at FROM sessions"
+        ).fetchall()
+        for session_id, value in rows:
+            if value is None or value == 0:
+                timestamp = ""
+            elif isinstance(value, int):
+                timestamp = _timestamp_from_epoch_ns(value)
+            else:
+                continue
+            cursor.execute(
+                "UPDATE sessions SET last_used_at = ? WHERE session_id = ?",
+                (timestamp, session_id),
+            )
+        self.conn.commit()
+
     def _createTables(self, conn: sqlite3.Connection) -> None:
         """Runs every CREATE TABLE IF NOT EXISTS on the given connection."""
         cur = conn.cursor()
@@ -359,6 +404,7 @@ class DBhandler:
             total_laps INTEGER,
             total_time FLOAT NOT NULL,
             track_rotation REAL, 
+            last_used_at TEXT NOT NULL DEFAULT '',
             UNIQUE(year, event_name, session_type)
         )
         """)
@@ -616,6 +662,81 @@ class DBhandler:
                 dfRow,
             )
 
+    def _getOrCreateSessionID(
+        self,
+        year: int,
+        event_name: str,
+        session_type: str,
+        total_laps: int,
+        total_time: float,
+    ) -> int:
+        """_this function either gets the session_id from the db for specified race or adds the data to the db_"""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            """
+            SELECT session_id FROM sessions
+            WHERE year = ? AND event_name = ? AND session_type = ?
+            """,
+            (year, event_name, session_type),
+        )
+        existing = cursor.fetchone()
+        last_used_at = _utc_timestamp()
+        if existing is not None:
+            session_id = existing[0]
+            cursor.execute(
+                """
+                UPDATE sessions
+                SET total_laps = ?, total_time = ?, last_used_at = ?
+                WHERE session_id = ?
+                """,
+                (total_laps, total_time, last_used_at, session_id),
+            )
+            return session_id
+
+        session_count = cursor.execute(
+            "SELECT COUNT(*) FROM sessions"
+        ).fetchone()[0]
+        if session_count >= MAX_CACHED_SESSIONS:
+            oldest_id = cursor.execute(
+                """
+                SELECT session_id FROM sessions
+                ORDER BY last_used_at ASC, session_id ASC
+                LIMIT 1
+                """
+            ).fetchone()[0]
+            self.__deleteSessionData(oldest_id)
+            cursor.execute("DELETE FROM sessions WHERE session_id = ?", (oldest_id,))
+
+        occupied_ids = {
+            row[0] for row in cursor.execute("SELECT session_id FROM sessions")
+        }
+        session_id = next(
+            (slot for slot in range(1, MAX_CACHED_SESSIONS + 1) if slot not in occupied_ids),
+            None,
+        )
+        if session_id is None:
+            raise RuntimeError("No free session cache slot is available.")
+
+        cursor.execute(
+            """
+            INSERT INTO sessions (
+                session_id, year, event_name, session_type, total_laps,
+                total_time, last_used_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                year,
+                event_name,
+                session_type,
+                total_laps,
+                total_time,
+                last_used_at,
+            ),
+        )
+        return session_id
+
     def loadSessionIntoDB(self, session: Session) -> int:
         print("loadingSessionNow")
         """_Provided a session, will insert the session data into the database_
@@ -644,31 +765,9 @@ class DBhandler:
         # TODO: yes because we could add a graph to show starting position diffentials vs where drivers started at the beginning of practices
         session_type = session.event.Session5
         session_time = calculateTotalSessionTime(session)
-        # Insert into sessions table (or get existing session_id if already loaded)
-        cur.execute(
-            """
-            INSERT OR IGNORE INTO sessions (year, event_name, session_type, total_laps, total_time)
-            VALUES (?, ?, ?, ?, ?)
-        """,
-            (year, event, session_type, total_laps, session_time),
+        session_id = self._getOrCreateSessionID(
+            year, event, session_type, total_laps, session_time
         )
-        # If the session was already in the database (e.g. loaded before the
-        # total_time column existed), refresh its info instead of keeping 0.0
-        cur.execute(
-            """
-            UPDATE sessions SET total_laps = ?, total_time = ?
-            WHERE year = ? AND event_name = ? AND session_type = ?
-        """,
-            (total_laps, session_time, year, event, session_type),
-        )
-        cur.execute(
-            """
-            SELECT session_id FROM sessions
-            WHERE year=? AND event_name=? AND session_type=?
-        """,
-            (year, event, session_type),
-        )
-        session_id = cur.fetchone()[0]
 
         # Reloading a race used to insert its laps/weather/trackStatus rows a
         # second time (those tables have no unique key). Clear this session's old
@@ -901,6 +1000,83 @@ class DBhandler:
     def close(self) -> None:
         """closes the database connection"""
         self.conn.close()
+
+    def markSessionUsed(self, session_id: int) -> bool:
+        """Store the latest access time as a readable UTC timestamp."""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            "UPDATE sessions SET last_used_at = ? WHERE session_id = ?",
+            (_utc_timestamp(), session_id),
+        )
+        self.conn.commit()
+        return cursor.rowcount > 0
+
+    def enforceSessionCacheLimit(self) -> None:
+        """Keep ten sessions, assign IDs from 1 through 10, and reset SQLite's sequence."""
+        cursor = self.conn.cursor()
+        cursor.execute(
+            """
+            SELECT session_id, last_used_at
+            FROM sessions
+            ORDER BY last_used_at DESC, session_id DESC
+            """
+        )
+        sessions = cursor.fetchall()
+        kept_sessions = sessions[:MAX_CACHED_SESSIONS]
+        for session_id, _ in sessions[MAX_CACHED_SESSIONS:]:
+            self.__deleteSessionData(session_id)
+            cursor.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+
+        id_mapping = {}
+        occupied_slots = set()
+        for session_id, _ in kept_sessions:
+            if 1 <= session_id <= MAX_CACHED_SESSIONS:
+                id_mapping[session_id] = session_id
+                occupied_slots.add(session_id)
+        free_slots = iter(
+            slot
+            for slot in range(1, MAX_CACHED_SESSIONS + 1)
+            if slot not in occupied_slots
+        )
+        for session_id, _ in kept_sessions:
+            if session_id not in id_mapping:
+                id_mapping[session_id] = next(free_slots)
+
+        if any(old_id != new_id for old_id, new_id in id_mapping.items()):
+            temporary_ids = {
+                session_id: -(index + 1)
+                for index, (session_id, _) in enumerate(kept_sessions)
+            }
+            for table in SESSION_DATA_TABLES:
+                for old_id, temporary_id in temporary_ids.items():
+                    cursor.execute(
+                        f"UPDATE {table} SET session_id = ? WHERE session_id = ?",
+                        (temporary_id, old_id),
+                    )
+            for old_id, temporary_id in temporary_ids.items():
+                cursor.execute(
+                    "UPDATE sessions SET session_id = ? WHERE session_id = ?",
+                    (temporary_id, old_id),
+                )
+            for table in SESSION_DATA_TABLES:
+                for old_id, temporary_id in temporary_ids.items():
+                    cursor.execute(
+                        f"UPDATE {table} SET session_id = ? WHERE session_id = ?",
+                        (id_mapping[old_id], temporary_id),
+                    )
+            for old_id, temporary_id in temporary_ids.items():
+                cursor.execute(
+                    "UPDATE sessions SET session_id = ? WHERE session_id = ?",
+                    (id_mapping[old_id], temporary_id),
+                )
+
+        cursor.execute("DELETE FROM sqlite_sequence WHERE name = 'sessions'")
+        if id_mapping:
+            cursor.execute(
+                "INSERT INTO sqlite_sequence (name, seq) VALUES ('sessions', ?)",
+                (max(id_mapping.values()),),
+            )
+        self.conn.commit()
 
     def getLapPositions(self, sessionID: int) -> dict[str, dict]:
         """Every driver's race position on every lap of one session.
@@ -1413,9 +1589,10 @@ class DBhandler:
         )
 
     def __deleteSessionData(self, session_id: int) -> None:
-        """
-        _delete session data from the database to keep the total size of application down_
-        """
+        """Delete every data row belonging to a session."""
+        cursor = self.conn.cursor()
+        for table in SESSION_DATA_TABLES:
+            cursor.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
 
     # NOTE: Flagged for depreciation once moved to trackStatusVM
     def _getNextStatusChange(
