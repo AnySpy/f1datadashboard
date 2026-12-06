@@ -301,9 +301,16 @@ def read_fuel_bounds(session_id, driver_code, db_path=DB_PATH, conn=None):
 
 
 class DBhandler:
-    def __init__(self, dbPath: str = DB_PATH):
+    def __init__(
+        self,
+        dbPath: str = DB_PATH,
+        maxCachedSessions: int = MAX_CACHED_SESSIONS,
+    ):
+        if maxCachedSessions < 1:
+            raise ValueError("maxCachedSessions must be positive.")
         print("loading...")
         self.dbPath = dbPath
+        self.maxCachedSessions = maxCachedSessions
         self.conn = sqlite3.connect(dbPath)
         self.createSchema()
 
@@ -696,7 +703,7 @@ class DBhandler:
         session_count = cursor.execute(
             "SELECT COUNT(*) FROM sessions"
         ).fetchone()[0]
-        if session_count >= MAX_CACHED_SESSIONS:
+        if session_count >= self.maxCachedSessions:
             oldest_id = cursor.execute(
                 """
                 SELECT session_id FROM sessions
@@ -711,7 +718,11 @@ class DBhandler:
             row[0] for row in cursor.execute("SELECT session_id FROM sessions")
         }
         session_id = next(
-            (slot for slot in range(1, MAX_CACHED_SESSIONS + 1) if slot not in occupied_ids),
+            (
+                slot
+                for slot in range(1, self.maxCachedSessions + 1)
+                if slot not in occupied_ids
+            ),
             None,
         )
         if session_id is None:
@@ -737,20 +748,25 @@ class DBhandler:
         )
         return session_id
 
-    def loadSessionIntoDB(self, session: Session) -> int:
-        print("loadingSessionNow")
+    def loadSessionIntoDB(
+        self,
+        session: Session,
+        include_telemetry: bool = True,
+    ) -> int:
         """_Provided a session, will insert the session data into the database_
 
         Args:
             session (Session): A session object from the fastf1 API.
+            include_telemetry: Whether to load and store live driver telemetry.
 
         Reloading a session that's already in the database replaces its rows.
         """
+        print("loadingSessionNow")
         conn = self.conn
         cur = conn.cursor()
 
-        # this creates a property called by session.track_status also
-        session.load(telemetry=True)
+        if include_telemetry:
+            session.load(telemetry=True)
 
         laps = session.laps.copy()
         weather = session.weather_data.copy()
@@ -857,8 +873,8 @@ class DBhandler:
                     _to_seconds(lap.get("Time")),
                 ),
             )
-        # insert live_driver_telemetry
-        self._insertTelemetry(session=session, session_id=session_id)
+        if include_telemetry:
+            self._insertTelemetry(session=session, session_id=session_id)
 
         # Insert weather
         for _, row in weather.iterrows():
@@ -872,7 +888,7 @@ class DBhandler:
                     row.get("AirTemp"),
                     row.get("TrackTemp"),
                     row.get("Humidity"),
-                    int(bool(row.get("Rainfall"))),
+                    _to_int(row.get("Rainfall")),
                     str(row.get("Time")),
                 ),
             )
@@ -1012,7 +1028,7 @@ class DBhandler:
         return cursor.rowcount > 0
 
     def enforceSessionCacheLimit(self) -> None:
-        """Keep ten sessions, assign IDs from 1 through 10, and reset SQLite's sequence."""
+        """Enforce this handler's session limit and keep session IDs within its slots."""
         cursor = self.conn.cursor()
         cursor.execute(
             """
@@ -1022,20 +1038,20 @@ class DBhandler:
             """
         )
         sessions = cursor.fetchall()
-        kept_sessions = sessions[:MAX_CACHED_SESSIONS]
-        for session_id, _ in sessions[MAX_CACHED_SESSIONS:]:
+        kept_sessions = sessions[: self.maxCachedSessions]
+        for session_id, _ in sessions[self.maxCachedSessions :]:
             self.__deleteSessionData(session_id)
             cursor.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
 
         id_mapping = {}
         occupied_slots = set()
         for session_id, _ in kept_sessions:
-            if 1 <= session_id <= MAX_CACHED_SESSIONS:
+            if 1 <= session_id <= self.maxCachedSessions:
                 id_mapping[session_id] = session_id
                 occupied_slots.add(session_id)
         free_slots = iter(
             slot
-            for slot in range(1, MAX_CACHED_SESSIONS + 1)
+            for slot in range(1, self.maxCachedSessions + 1)
             if slot not in occupied_slots
         )
         for session_id, _ in kept_sessions:
@@ -1899,7 +1915,11 @@ class DBhandler:
             for code, c in rows
         ]
 
-    def getDriverName(self, driverCode: str, sessionID: int) -> str:
+    def getDriverName(
+        self,
+        driverCode: str,
+        sessionID: int,
+    ) -> tuple[str | None] | None:
         """
         _simple function that returns the full name of a driver refrenced by the driverCode and sessionID_
         """

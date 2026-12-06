@@ -590,6 +590,8 @@ class HomePage(QWidget):
         self.sessionSelectorController = sessionSelectorViewModel
         self.driverStandingsVM = driverStandingsVM
         self.focusDriverVM = focusDriverVM
+        self.focusDriverNameCache: dict[str, str] = {}
+        self.focusDriverNameCacheSessionID: int | None = None
 
         # make a grid layout of 13x11ish
         # grid layout (rowstart, colstart, spanrows, spancols)
@@ -622,15 +624,51 @@ class HomePage(QWidget):
         for row, telemetryCard in enumerate(self.driverTelemetryCards, start=4):
             gridLayout.addWidget(telemetryCard, row, 0, 1, 4)
         self.focusDriverVM.currentDataChanged.connect(self.updateFocusedDriverTelemetry)
+        self.driverSimFrame.raceSimCanvas.predictedPositionsChanged.connect(
+            self.refreshFocusedDriverPredictionPositions
+        )
         # NOTE: this should not control this, make playControls fetch this on init call the playControlsVM to fetch the race duration
         self.playControlsController.fetchRaceDuration(
             self.sessionSelectorController.currentSessionID
         )
 
     def updateFocusedDriverTelemetry(self, currentData: list[dict]) -> None:
+        session_id = self.sessionSelectorController.currentSessionID
+        if session_id != self.focusDriverNameCacheSessionID:
+            self.focusDriverNameCache.clear()
+            self.focusDriverNameCacheSessionID = session_id
+        predicted_positions = self.driverSimFrame.raceSimCanvas.predictedPositions
+
         for index, telemetryCard in enumerate(self.driverTelemetryCards):
             data = currentData[index] if index < len(currentData) else None
+            if data:
+                data = dict(data)
+                driver_code = str(data.get("driver_code") or "").strip().upper()
+                if driver_code:
+                    full_name = self.focusDriverNameCache.get(driver_code)
+                    if full_name is None:
+                        name_row = (
+                            self.focusDriverVM.dbHandler.getDriverName(
+                                driver_code,
+                                session_id,
+                            )
+                            if session_id > 0
+                            else None
+                        )
+                        full_name = (
+                            str(name_row[0])
+                            if name_row and name_row[0]
+                            else driver_code
+                        )
+                        self.focusDriverNameCache[driver_code] = full_name
+                    data["driver_full_name"] = full_name
+                    data["predicted_finish_position"] = predicted_positions.get(
+                        driver_code
+                    )
             telemetryCard.updateTelemetry(data)
+
+    def refreshFocusedDriverPredictionPositions(self, _positions: dict) -> None:
+        self.updateFocusedDriverTelemetry(self.focusDriverVM.currentData)
 
 
 class DriverSIM(Card):
@@ -1019,25 +1057,50 @@ class DriverRow(QHBoxLayout):
 
         self.setSpacing(padding)
 
-        self.driverBadge = QLabel("No Driver")
-        self.driverBadge.setStyleSheet(
-            f"""
-            background-color: {theme.success};
-            color: #0B0E14;
-            font-size: 12px;
-            font-weight: bold;
-            padding: 4px 12px;
-            border-radius: 6px;
-            """
+        self.driverInfoCard = QWidget()
+        self.driverInfoCard.setMinimumWidth(140)
+        self.driverInfoCard.setMaximumWidth(220)
+        self.driverInfoCard.setStyleSheet(
+            f"background-color: {theme.success}; border-radius: 6px;"
         )
+        driverInfoLayout = QVBoxLayout(self.driverInfoCard)
+        driverInfoLayout.setContentsMargins(10, 4, 10, 4)
+        driverInfoLayout.setSpacing(0)
+        self.driverNameLabel = QLabel("No Driver")
+        self.driverNameLabel.setWordWrap(True)
+        self.driverNameLabel.setStyleSheet(
+            "background: transparent; color: #0B0E14; font-size: 12px; font-weight: bold;"
+        )
+        self.driverPredictionLabel = QLabel("Predicted finish: --")
+        self.driverPredictionLabel.setStyleSheet(
+            "background: transparent; color: #0B0E14; font-size: 9px;"
+        )
+        driverInfoLayout.addWidget(self.driverNameLabel)
+        driverInfoLayout.addWidget(self.driverPredictionLabel)
 
-        self.addWidget(self.driverBadge)
+        self.addWidget(self.driverInfoCard)
         self.fastestLap = self.__lapBlock("Fastest Lap")
         self.currentLapTime = self.__lapBlock("Current Lap")
         # NOTE is this the best way to build this out?
         self.addLayout(self.fastestLap[0])
         self.addLayout(self.currentLapTime[0])
         self.addStretch()
+
+    def setDriverInfo(
+        self,
+        driver_code: str,
+        full_name: str,
+        predicted_position: int | None,
+    ) -> None:
+        self.driverNameLabel.setText(full_name or driver_code or "No Driver")
+        self.driverPredictionLabel.setText(
+            f"Predicted finish: P{predicted_position}"
+            if predicted_position is not None
+            else "Predicted finish: --"
+        )
+        self.driverInfoCard.setToolTip(
+            f"{driver_code} · {full_name or 'No Driver'}"
+        )
 
     # builder for the lap data in driver telem top right side
     def __lapBlock(
@@ -1092,7 +1155,6 @@ class DriverTelemetry(Card):
 
     def __init__(self):
         super().__init__()
-        self.setMaximumHeight(100)
         layout = QVBoxLayout(self)
 
         self.driverRow = DriverRow()
@@ -1116,7 +1178,7 @@ class DriverTelemetry(Card):
 
     def updateTelemetry(self, data: dict | None) -> None:
         if not data:
-            self.driverRow.driverBadge.setText("No Driver")
+            self.driverRow.setDriverInfo("", "No Driver", None)
             self.driverRow.fastestLap[1].setText("--")
             self.driverRow.currentLapTime[1].setText("--")
             self.dataRow.speedCard.setValue("--")
@@ -1128,7 +1190,11 @@ class DriverTelemetry(Card):
             return
 
         driverCode = data.get("driver_code") or "Unknown Driver"
-        self.driverRow.driverBadge.setText(str(driverCode))
+        self.driverRow.setDriverInfo(
+            str(driverCode),
+            str(data.get("driver_full_name") or driverCode),
+            data.get("predicted_finish_position"),
+        )
         self.driverRow.fastestLap[1].setText(
             self._formatLapTime(data.get("fastest_lap_seconds"))
         )

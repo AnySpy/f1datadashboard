@@ -11,6 +11,7 @@ from fastf1.events import Session
 
 from Services.dbhandler import (  # noqa: F401  (re-exported for old imports)
     DB_PATH,
+    MAX_CACHED_SESSIONS,
     DBhandler,
     _to_float,
     _to_int,
@@ -24,11 +25,17 @@ def create_schema(db_path: str = DB_PATH) -> None:
     DBhandler(db_path).close()
 
 
-def load_session_into_db(session: Session, db_path: str = DB_PATH) -> None:
+def load_session_into_db(
+    session: Session,
+    db_path: str = DB_PATH,
+    *,
+    max_cached_sessions: int = MAX_CACHED_SESSIONS,
+    include_telemetry: bool = True,
+) -> None:
     """Insert a FastF1 session into the database. Same as DBhandler.loadSessionIntoDB."""
-    handler = DBhandler(db_path)
+    handler = DBhandler(db_path, maxCachedSessions=max_cached_sessions)
     try:
-        handler.loadSessionIntoDB(session)
+        handler.loadSessionIntoDB(session, include_telemetry=include_telemetry)
     finally:
         handler.close()
 

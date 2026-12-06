@@ -3,6 +3,8 @@
 # from ViewModels.trackStatusVM import TrackStatusVM
 
 # import things needed for graphs
+import sqlite3
+
 import numpy as np
 from matplotlib import colormaps
 
@@ -26,6 +28,7 @@ from ViewModels.raceSimulationVM import PlayControlsVM
 
 class SimulationCanvas(FigureCanvasQTAgg):
     predictionStatusChanged = Signal(str)
+    predictedPositionsChanged = Signal(dict)
 
     def __init__(
         self,
@@ -125,9 +128,12 @@ class SimulationCanvas(FigureCanvasQTAgg):
                 for row in predictions.itertuples()
             }
             self.predictionStatus = "Predictions available"
-        except (FileNotFoundError, ValueError):
-            self.predictionStatus = "Can't predict finish positions"
+        except (OSError, ValueError, KeyError, sqlite3.Error, ImportError) as error:
+            self.predictionStatus = (
+                f"Can't predict finish positions: {error}"
+            )
         self.predictionStatusChanged.emit(self.predictionStatus)
+        self.predictedPositionsChanged.emit(self.predictedPositions.copy())
 
         fastestLap: pd.DataFrame = self.dbHandler.getFastestLapPositions(session_id)
         circuitCornerInfo: pd.DataFrame = self.dbHandler.getCorners(session_id)

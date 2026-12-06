@@ -9,7 +9,12 @@ import pandas as pd
 
 from ML.load_season_data import light_session
 from ML.race_outcome import MIN_TRAIN_RACES
-from Services.database import DB_PATH, create_schema, load_session_into_db
+from Services.database import DB_PATH, DBhandler, load_session_into_db
+
+TARGET_WEATHER_CLASSIFIED_RACES = max(MIN_TRAIN_RACES + 1, 20)
+MIN_RAINING_RACES = 4
+MIN_DRY_RACES = 12
+TRAINING_SESSION_CACHE_LIMIT = 100
 
 
 def count_training_races(db_path=DB_PATH):
@@ -24,20 +29,88 @@ def count_training_races(db_path=DB_PATH):
         """).fetchone()[0]
 
 
-def ensure_training_races(db_path=DB_PATH):
-    required = MIN_TRAIN_RACES + 1
-    create_schema(db_path)
+def count_training_weather_mix(db_path=DB_PATH):
+    with sqlite3.connect(db_path) as db:
+        counts = db.execute("""
+            WITH eligible_races AS (
+                SELECT s.session_id
+                FROM sessions s
+                WHERE s.session_type = 'Race'
+                AND (
+                    SELECT COUNT(*) FROM results r
+                    WHERE r.session_id = s.session_id
+                ) >= 10
+            ),
+            race_weather AS (
+                SELECT
+                    session_id,
+                    COUNT(rainfall) AS valid_samples,
+                    MAX(CASE WHEN rainfall = 1 THEN 1 ELSE 0 END) AS has_rain
+                FROM weather
+                GROUP BY session_id
+            )
+            SELECT
+                SUM(CASE
+                    WHEN COALESCE(w.valid_samples, 0) > 0
+                     AND COALESCE(w.has_rain, 0) = 1
+                    THEN 1 ELSE 0
+                END),
+                SUM(CASE
+                    WHEN COALESCE(w.valid_samples, 0) > 0
+                     AND COALESCE(w.has_rain, 0) = 0
+                    THEN 1 ELSE 0
+                END)
+            FROM eligible_races e
+            LEFT JOIN race_weather w ON w.session_id = e.session_id
+        """).fetchone()
+    return int(counts[0] or 0), int(counts[1] or 0)
+
+
+def ensure_training_races(db_path=DB_PATH, progress_callback=None):
+    def report_progress(status):
+        if progress_callback is None:
+            return
+        progress = min(
+            classified / TARGET_WEATHER_CLASSIFIED_RACES,
+            rainy / MIN_RAINING_RACES,
+            dry / MIN_DRY_RACES,
+            1.0,
+        )
+        progress_callback(
+            "Loading races",
+            round(progress * 100),
+            100,
+            status,
+        )
+
+    DBhandler(
+        db_path,
+        maxCachedSessions=TRAINING_SESSION_CACHE_LIMIT,
+    ).close()
 
     current = count_training_races(db_path)
-    print(f"Training races available: {current}/{required}")
+    rainy, dry = count_training_weather_mix(db_path)
+    classified = rainy + dry
+    print(
+        f"Training races available: {current}; "
+        f"weather classified: {classified}/{TARGET_WEATHER_CLASSIFIED_RACES} "
+        f"({rainy} rainy, {dry} dry)"
+    )
+    report_progress("Checking stored race data")
 
-    if current >= required:
-        print("Enough historical races available.")
+    if (
+        classified >= TARGET_WEATHER_CLASSIFIED_RACES
+        and rainy >= MIN_RAINING_RACES
+        and dry >= MIN_DRY_RACES
+    ):
+        print("Enough historical races with the required weather mix.")
+        report_progress("Race data is ready")
         return
 
     import subprocess
     import sys
 
+    report_progress("Checking FastF1 authentication")
     status = subprocess.run(
         [sys.executable, "-m", "fastf1", "auth", "f1tv", "--status"],
         capture_output=True,
@@ -48,14 +121,18 @@ def ensure_training_races(db_path=DB_PATH):
     output = (status.stdout + status.stderr).lower()
 
     if status.returncode != 0 or "not authenticated" in output:
+        report_progress("FastF1 authentication is required")
         raise RuntimeError(
             "FastF1 is not authenticated. Cannot download missing "
             "historical races. Sign in to FastF1 or provide a database "
-            "with at least 11 completed races."
+            "with enough completed races and weather observations "
+            f"({MIN_RAINING_RACES} rainy, {MIN_DRY_RACES} dry, "
+            f"{TARGET_WEATHER_CLASSIFIED_RACES} total)."
         )
     candidates = []
 
     for year in (2022, 2023, 2024):
+        report_progress(f"Checking {year} schedule")
         schedule = fastf1.get_event_schedule(
             year, include_testing=False
         )
@@ -77,30 +154,65 @@ def ensure_training_races(db_path=DB_PATH):
 
     with sqlite3.connect(db_path) as db:
         existing = set(db.execute(
-            "SELECT year, event_name FROM sessions"
+            "SELECT year, event_name FROM sessions WHERE session_type = 'Race'"
         ).fetchall())
 
+    report_progress("Searching historical race candidates")
     for year, round_number, name in candidates:
-        if current >= required:
+        if (
+            classified >= TARGET_WEATHER_CLASSIFIED_RACES
+            and rainy >= MIN_RAINING_RACES
+            and dry >= MIN_DRY_RACES
+        ):
             break
 
         if (year, name) in existing:
+            report_progress(f"Already cached: {year} {name}")
             continue
 
-        print(f"Loading {year} {name}...", flush=True)
+        if progress_callback is None:
+            print(f"Loading {year} {name}...", flush=True)
+        else:
+            report_progress(f"Loading {year} {name}")
 
         try:
             session = light_session(year, round_number)
-            load_session_into_db(session, db_path)
+            load_session_into_db(
+                session,
+                db_path,
+                max_cached_sessions=TRAINING_SESSION_CACHE_LIMIT,
+                include_telemetry=False,
+            )
             existing.add((year, name))
             current = count_training_races(db_path)
+            rainy, dry = count_training_weather_mix(db_path)
+            classified = rainy + dry
+            report_progress(f"Loaded {year} {name}")
         except Exception as error:
-            print(f"Skipped {year} {name}: {error}")
+            if progress_callback is None:
+                print(f"Skipped {year} {name}: {error}")
+            else:
+                report_progress(
+                    f"Skipped {year} {name} ({type(error).__name__})"
+                )
 
-    if current < required:
+    if (
+        classified < TARGET_WEATHER_CLASSIFIED_RACES
+        or rainy < MIN_RAINING_RACES
+        or dry < MIN_DRY_RACES
+    ):
+        report_progress("Historical race candidates exhausted")
         raise RuntimeError(
-            f"Only {current} training races available. "
-            f"At least {required} are required."
+            "Historical race candidates were exhausted before the required "
+            f"weather mix was available: {rainy} rainy, {dry} dry "
+            f"({classified} weather-classified races; {current} completed "
+            "races total). Required: "
+            f"{MIN_RAINING_RACES} rainy, {MIN_DRY_RACES} dry, and "
+            f"{TARGET_WEATHER_CLASSIFIED_RACES} weather-classified races."
         )
 
-    print(f"Training data ready: {current} races.")
+    print(
+        f"Training data ready: {current} completed races; "
+        f"{rainy} rainy and {dry} dry with valid weather observations."
+    )
+    report_progress("Race data is ready")
