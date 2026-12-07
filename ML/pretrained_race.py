@@ -7,6 +7,12 @@ committing or sharing the trained bundle.
 """
 
 import json
+import logging
+import os
+import shutil
+import sqlite3
+import sys
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import pandas as pd
@@ -59,7 +65,7 @@ def _current_profiles(history: pd.DataFrame) -> dict:
     return {"drivers": drivers, "teams": teams}
 
 
-def build_bundle(df: pd.DataFrame) -> dict:
+def build_bundle(df: pd.DataFrame, progress_callback=None) -> dict:
     """Build walk-forward historical snapshots and a model for later seasons."""
     if df.empty or df["race_index"].nunique() <= MIN_TRAIN_RACES:
         raise ValueError(f"Need more than {MIN_TRAIN_RACES} historical races with results.")
@@ -79,8 +85,16 @@ def build_bundle(df: pd.DataFrame) -> dict:
         df.loc[first_driver_race, "race_index"].map(default_rates)
     )
 
+    race_indices = sorted(df["race_index"].unique())
+    eligible_race_indices = [
+        race_index
+        for race_index in race_indices
+        if df.loc[df["race_index"] < race_index, "race_index"].nunique()
+        >= MIN_TRAIN_RACES
+    ]
+    training_steps = len(eligible_race_indices) + 1
     snapshots = {}
-    for race_index in sorted(df["race_index"].unique()):
+    for race_index in race_indices:
         history = df[df["race_index"] < race_index]
         if history["race_index"].nunique() < MIN_TRAIN_RACES:
             continue
@@ -90,6 +104,7 @@ def build_bundle(df: pd.DataFrame) -> dict:
         key = f"{year}|{event}"
         if key in snapshots:
             raise ValueError(f"Duplicate historical race key: {key}")
+        model = _fitted_model(history)
         snapshot_profiles = {}
         team_profiles = {}
         for _, row in race.iterrows():
@@ -97,15 +112,30 @@ def build_bundle(df: pd.DataFrame) -> dict:
             snapshot_profiles[driver] = _pre_race_profile(row)
             team_profiles[str(row["team"])] = float(row["team_form"])
         snapshots[key] = {
-            "model": _fitted_model(history),
+            "model": model,
             "drivers": snapshot_profiles,
             "teams": team_profiles,
             "default_dnf_rate": float(history["dnf"].mean()),
         }
+        if progress_callback is not None:
+            progress_callback(
+                "Training model",
+                len(snapshots),
+                training_steps,
+                f"Fitting {event} {year}",
+            )
 
     if not snapshots:
         raise ValueError("No eligible race snapshots were generated.")
     profiles = _current_profiles(df)
+    future_model = _fitted_model(df)
+    if progress_callback is not None:
+        progress_callback(
+            "Training model",
+            training_steps,
+            training_steps,
+            "Fitting future-race model",
+        )
     return {
         "version": BUNDLE_VERSION,
         "features": list(FEATURES),
@@ -114,7 +144,7 @@ def build_bundle(df: pd.DataFrame) -> dict:
         "training_race_count": int(df["race_index"].nunique()),
         "historical": snapshots,
         "future": {
-            "model": _fitted_model(df),
+            "model": future_model,
             "drivers": profiles["drivers"],
             "teams": profiles["teams"],
             "default_dnf_rate": float(df["dnf"].mean()),
@@ -122,16 +152,29 @@ def build_bundle(df: pd.DataFrame) -> dict:
     }
 
 
-def train_bundle(db_path=None, model_path=MODEL_FILE):
+def train_bundle(db_path=None, model_path=MODEL_FILE, progress_callback=None):
     """Train using the full local history, saving only a compact JSON bundle."""
+    if progress_callback is not None:
+        progress_callback("Preparing data", 0, 1, "Reading historical race results")
     if db_path is None:
         data = load_results()
     else:
         data = load_results(str(db_path))
-    bundle = build_bundle(data)
+    if progress_callback is not None:
+        progress_callback(
+            "Preparing data",
+            1,
+            1,
+            f"Loaded {data['race_index'].nunique()} races",
+        )
+    bundle = build_bundle(data, progress_callback=progress_callback)
     target = Path(model_path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    if progress_callback is not None:
+        progress_callback("Saving model", 0, 1, str(target))
     target.write_text(json.dumps(bundle, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    if progress_callback is not None:
+        progress_callback("Saving model", 1, 1, "Model JSON saved")
     return bundle
 
 
@@ -148,6 +191,23 @@ def _load_bundle(model_path):
 
 
 def predict_pretrained_race(session_id: int, dbhandler, model_path=MODEL_FILE) -> pd.DataFrame:
+    """Predict a race, logging expected model/data failures before re-raising."""
+    try:
+        return _predict_pretrained_race(session_id, dbhandler, model_path)
+    except (OSError, ValueError, KeyError, sqlite3.Error) as error:
+        print(
+            f"Race prediction unavailable for session {session_id}: {error}",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise
+
+
+def _predict_pretrained_race(
+    session_id: int,
+    dbhandler,
+    model_path=MODEL_FILE,
+) -> pd.DataFrame:
     """Predict one local race without loading its historical races into the DB.
 
     The selected race must have a grid, driver codes and teams in its results
@@ -228,26 +288,93 @@ def predict_pretrained_race(session_id: int, dbhandler, model_path=MODEL_FILE) -
     ]
 
 
+class _CLIProgressBar:
+    def __init__(self):
+        self.stream = sys.stderr
+        self.is_tty = self.stream.isatty()
+        self.last_line_length = 0
+
+    def __call__(self, stage, current, total, status):
+        fraction = min(max(current / total, 0), 1) if total else 1
+        percent = round(fraction * 100)
+        terminal_width = shutil.get_terminal_size((80, 20)).columns
+        bar_width = 20
+        filled = round(bar_width * fraction)
+        bar = "#" * filled + "-" * (bar_width - filled)
+        prefix = f"{stage}: [{bar}] {percent:3d}% "
+        status_width = max(0, terminal_width - len(prefix) - 1)
+        line = prefix + str(status)[:status_width]
+
+        if self.is_tty:
+            self.stream.write(
+                "\r" + line + " " * max(0, self.last_line_length - len(line))
+            )
+            self.last_line_length = len(line)
+        else:
+            self.stream.write(line + "\n")
+        self.stream.flush()
+
+    def finish(self):
+        if self.is_tty:
+            self.stream.write("\n")
+            self.stream.flush()
+
+
+@contextmanager
+def _quiet_training_output():
+    previous_logging_disable = logging.root.manager.disable
+    try:
+        logging.disable(logging.CRITICAL)
+        with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
+            yield
+    finally:
+        logging.disable(previous_logging_disable)
+
+
 def main():
     import argparse
+    from tempfile import TemporaryDirectory
+
     parser = argparse.ArgumentParser(description="Train portable F1 race prediction bundle")
     parser.add_argument("command", choices=["train", "info"])
-    parser.add_argument("--db", default=None, help="Path to local training database")
+    parser.add_argument(
+        "--db",
+        default=None,
+        help=(
+            "Persistent training database path "
+            "(default: temporary database removed after training)"
+        ),
+    )
     parser.add_argument("--model", default=str(MODEL_FILE))
     args = parser.parse_args()
     if args.command == "train":
         from ML.ensure_training_races import ensure_training_races
-        from Services.database import DB_PATH
 
-        training_db = args.db or DB_PATH
-        ensure_training_races(training_db)
-        result = train_bundle(db_path=training_db, model_path=args.model)
-        print(f"Model saved: {args.model}")
-        print(f"Training races: {result['training_race_count']}")
-        print(f"Historical race snapshots: {len(result['historical'])}")
-        print(f"Training cutoff: {result['trained_through_date']}")
-        print("Saved file contains derived model coefficients and form summaries, not raw race tables.")
-        print("Check data/model redistribution rights with your team before committing the JSON.")
+        progress = _CLIProgressBar()
+        try:
+            with _quiet_training_output():
+                if args.db:
+                    ensure_training_races(args.db, progress_callback=progress)
+                    train_bundle(
+                        db_path=args.db,
+                        model_path=args.model,
+                        progress_callback=progress,
+                    )
+                else:
+                    with TemporaryDirectory(prefix="f1-race-training-") as temp_dir:
+                        training_db = Path(temp_dir) / "training.db"
+                        ensure_training_races(
+                            str(training_db),
+                            progress_callback=progress,
+                        )
+                        train_bundle(
+                            db_path=str(training_db),
+                            model_path=args.model,
+                            progress_callback=progress,
+                        )
+        finally:
+            progress.finish()
+
     else:
         result = _load_bundle(args.model)
         print(f"Model: {args.model}")

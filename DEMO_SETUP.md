@@ -28,6 +28,18 @@
 
    python main.py
 
+## Train the Prediction Model
+
+From the project root, run:
+
+   python -m ML.pretrained_race train
+
+The CLI displays progress while loading race data, fitting the historical
+models, and saving the JSON bundle. By default, training uses a temporary
+database that is removed after the bundle is saved. Pass `--db path/to/file.db`
+to keep and reuse a training database, or `--model path/to/model.json` to
+choose where the bundle is written.
+
 ## Suggested Demo
 
 - Select the 2024 Canadian Grand Prix.
@@ -40,4 +52,7 @@
 
 The demo database contains 10 races across multiple seasons.
 Some features require additional telemetry or authenticated FastF1 access.
-Automatic model retraining requires at least 11 completed races.
+Automatic model retraining requires at least 20 races with valid weather
+observations, including at least 4 rainy and 12 dry races. FastF1
+authentication is required when the selected training database does not
+already meet those requirements.

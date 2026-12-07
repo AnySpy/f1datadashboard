@@ -3,6 +3,8 @@
 # from ViewModels.trackStatusVM import TrackStatusVM
 
 # import things needed for graphs
+import sqlite3
+
 import numpy as np
 from matplotlib import colormaps
 
@@ -11,6 +13,7 @@ import pandas as pd
 from UI.Theme import theme
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
+from PySide6.QtCore import Signal
 from ViewModels.sessionSelectorVM import SessionSelectorVM
 from Services.dbhandler import DBhandler
 from ViewModels.driverStandingsVM import FocusDriverVM
@@ -24,6 +27,9 @@ from ViewModels.raceSimulationVM import PlayControlsVM
 
 
 class SimulationCanvas(FigureCanvasQTAgg):
+    predictionStatusChanged = Signal(str)
+    predictedPositionsChanged = Signal(dict)
+
     def __init__(
         self,
         sessionSelectorVM: SessionSelectorVM,
@@ -49,6 +55,8 @@ class SimulationCanvas(FigureCanvasQTAgg):
         self.driverArtists: dict[str, tuple] = {}
         self.driverColors: dict[str, str | tuple[float, ...]] = {}
         self.teamColors: dict[str, str | None] = {}
+        self.predictedPositions: dict[str, int] = {}
+        self.predictionStatus = "Waiting for race..."
         self.trackAngle = 0.0
         """
         for spine in self.ax.spines.values():
@@ -109,6 +117,23 @@ class SimulationCanvas(FigureCanvasQTAgg):
         self.driverArtists.clear()
         self.driverColors.clear()
         self.teamColors = self.dbHandler.getDriverColors(session_id)
+        self.predictedPositions.clear()
+        # try to predict the final positions of the drivers
+        try:
+            from ML.pretrained_race import predict_pretrained_race
+
+            predictions = predict_pretrained_race(session_id, self.dbHandler)
+            self.predictedPositions = {
+                str(row.driver_code).strip().upper(): int(row.predicted_position)
+                for row in predictions.itertuples()
+            }
+            self.predictionStatus = "Predictions available"
+        except (OSError, ValueError, KeyError, sqlite3.Error, ImportError) as error:
+            self.predictionStatus = (
+                f"Can't predict finish positions: {error}"
+            )
+        self.predictionStatusChanged.emit(self.predictionStatus)
+        self.predictedPositionsChanged.emit(self.predictedPositions.copy())
 
         fastestLap: pd.DataFrame = self.dbHandler.getFastestLapPositions(session_id)
         circuitCornerInfo: pd.DataFrame = self.dbHandler.getCorners(session_id)
@@ -225,6 +250,12 @@ class SimulationCanvas(FigureCanvasQTAgg):
             marker, label = self.driverArtists[driverCode]
             marker.set_offsets([[x, y]])
             marker.set_visible(True)
+            predictedPosition = self.predictedPositions.get(driverCode.upper())
+            label.set_text(
+                f"{driverCode} · P{predictedPosition}"
+                if predictedPosition is not None
+                else f"{driverCode} · P?"
+            )
             label.xy = (x, y)
             label.set_visible(True)
             visibleDrivers.add(driverCode)

@@ -1,4 +1,5 @@
 # basic test application
+import math
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -13,8 +14,10 @@ from ViewModels.driverStandingsVM import (
     DriverStandingsViewModel,
     FocusDriverVM,
 )
+from ViewModels.weatherVM import WeatherVM
 from PySide6.QtWidgets import (
     QGridLayout,
+    QCheckBox,
     QLabel,
     QWidget,
     QHBoxLayout,
@@ -60,47 +63,146 @@ class Card(QFrame):
         )
 
 
-class TrackStatusCard(Card):
-    """_creates a card that shows updated data from the trackStatusVM_"""
+class SimulationInfoBar(QFrame):
+    """Compact race status indicators displayed above the simulation plot."""
 
-    def __init__(self, trackStatusVM: TrackStatusVM):
+    TRACK_STATUSES = {
+        "AllClear": ("Clear", theme.success),
+        "Yellow": ("Yellow flag", theme.warning),
+        "Red": ("Red flag", theme.danger),
+        "VSCDeployed": ("VSC", theme.safety),
+        "SCDeployed": ("Safety car", theme.safety),
+        "Idle": ("Idle", theme.info),
+    }
+
+    def __init__(
+        self,
+        trackStatusVM: TrackStatusVM,
+        simulationCanvas: SimulationCanvas,
+        weatherVM: WeatherVM,
+    ):
         super().__init__()
-        self.statusStyles: dict = {
-            "AllClear": theme.success,
-            "Yellow": theme.warning,
-            "Red": theme.danger,
-            "VSCDeployed": theme.safety,
-            "SCDeployed": theme.safety,
-            "Idle": theme.info,
-        }
-        # self.setStyleSheet(f"""background-color: {theme.background}""")
-        self.setStyleSheet("background-color: none")
-        self.setFixedHeight(50)
-        self.setMaximumWidth(140)
-        # share the mem location of the initialized VM
-        self.trackStatusVM = trackStatusVM
-        # stub info while waiting for race to load
-        self.message: str = "No Data Loaded..."
-        # formating layout
+        self.setStyleSheet(
+            f"""
+            background-color: {theme.background};
+            border: 1px solid {theme.info};
+            border-radius: 8px;
+            """
+        )
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+
         layout = QHBoxLayout(self)
-        # create the label that will be updated
-        self.statusLabel = QLabel(self.message)
+        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setSpacing(10)
 
-        layout.addWidget(self.statusLabel)
+        self.trackIcon, self.trackLabel = self._addIndicator(layout)
+        self._addSeparator(layout)
+        self.predictionIcon, self.predictionLabel = self._addIndicator(layout)
+        self._addSeparator(layout)
+        self.weatherIcon, self.weatherLabel = self._addIndicator(layout)
+        self._addSeparator(layout)
+        self.rainToggle = QCheckBox("Rain")
+        self.rainToggle.setAccessibleName("Toggle simulated rain")
+        self.rainToggle.setToolTip("Override the session weather to be rainy or dry.")
+        self.rainToggle.setStyleSheet(
+            f"""
+            QCheckBox {{
+                background: transparent;
+                color: {theme.primaryText};
+                spacing: 6px;
+            }}
+            QCheckBox::indicator {{
+                width: 28px;
+                height: 16px;
+                border-radius: 8px;
+                background-color: {theme.tertiaryText};
+            }}
+            QCheckBox::indicator:checked {{
+                background-color: {theme.info};
+            }}
+            """
+        )
+        layout.addWidget(self.rainToggle)
 
-        # connect to the VM
-        self.trackStatusVM.updatedTrackSafety.connect(self.onStatusChange)
+        trackStatusVM.updatedTrackSafety.connect(self.onTrackStatusChange)
+        self.onTrackStatusChange(trackStatusVM.getSafetyStatus())
 
-    def onStatusChange(self, status: str):
-        """_function that is called everytime the status is updated from the trackStatusVM_
+        simulationCanvas.predictionStatusChanged.connect(
+            self.onPredictionStatusChange
+        )
+        self.onPredictionStatusChange(simulationCanvas.predictionStatus)
 
-        Args:
-            status (str): _This is the track status that was sent from the trackStatusVM_
-        """
-        # set local message to the new status then update the label
-        self.message = status
-        self.statusLabel.setText(self.message)
-        self.statusLabel.setStyleSheet(f"color: {self.statusStyles[self.message]}")
+        weatherVM.weatherChanged.connect(self.onWeatherChange)
+        self.rainToggle.clicked.connect(weatherVM.setRaining)
+        self.onWeatherChange(*weatherVM.currentWeather)
+
+    @staticmethod
+    def _addIndicator(layout: QHBoxLayout) -> tuple[QLabel, QLabel]:
+        indicator = QHBoxLayout()
+        indicator.setSpacing(4)
+        icon = QLabel()
+        icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label = QLabel()
+        for item in (icon, label):
+            item.setStyleSheet("background: transparent; border: none;")
+        indicator.addWidget(icon)
+        indicator.addWidget(label)
+        layout.addLayout(indicator)
+        return icon, label
+
+    @staticmethod
+    def _addSeparator(layout: QHBoxLayout) -> None:
+        separator = QFrame()
+        separator.setFrameShape(QFrame.Shape.VLine)
+        separator.setStyleSheet(f"color: {theme.tertiaryText};")
+        layout.addWidget(separator)
+
+    def onTrackStatusChange(self, status: str) -> None:
+        label, color = self.TRACK_STATUSES.get(
+            status, ("Track status unavailable", theme.secondaryText)
+        )
+        self.trackIcon.setText("⚑")
+        self.trackIcon.setStyleSheet(
+            f"background: transparent; border: none; color: {color}; font-size: 15px"
+        )
+        self.trackIcon.setAccessibleName("Track status")
+        self.trackLabel.setText(label)
+        self.trackLabel.setStyleSheet(
+            f"background: transparent; border: none; color: {color}"
+        )
+        self.trackLabel.setToolTip(f"Track status: {status}")
+
+    def onPredictionStatusChange(self, status: str) -> None:
+        available = status == "Predictions available"
+        icon = "✓" if available else "!"
+        label = "Prediction ready" if available else status
+        color = theme.success if available else theme.warning
+        self.predictionIcon.setText(icon)
+        self.predictionIcon.setStyleSheet(
+            f"background: transparent; border: none; color: {color}; font-size: 14px"
+        )
+        self.predictionIcon.setAccessibleName("Prediction status")
+        self.predictionLabel.setText(label)
+        self.predictionLabel.setStyleSheet(
+            f"background: transparent; border: none; color: {color}"
+        )
+        self.predictionLabel.setToolTip(f"Prediction status: {status}")
+
+    def onWeatherChange(
+        self, condition: str, icon: str, temperature: str
+    ) -> None:
+        self.rainToggle.setChecked(condition == "Rainy")
+        self.weatherIcon.setText(icon)
+        iconColor = theme.warning if icon == "☀" else theme.info
+        self.weatherIcon.setStyleSheet(
+            f"background: transparent; border: none; color: {iconColor}; font-size: 16px"
+        )
+        self.weatherLabel.setText(f"Air {temperature}")
+        self.weatherLabel.setStyleSheet(
+            f"background: transparent; border: none; color: {theme.primaryText}"
+        )
+        self.weatherLabel.setToolTip(f"Air temperature: {temperature}")
+        self.weatherIcon.setAccessibleName(condition)
 
 
 class ComboBoxStyling(QComboBox):
@@ -488,6 +590,8 @@ class HomePage(QWidget):
         self.sessionSelectorController = sessionSelectorViewModel
         self.driverStandingsVM = driverStandingsVM
         self.focusDriverVM = focusDriverVM
+        self.focusDriverNameCache: dict[str, str] = {}
+        self.focusDriverNameCacheSessionID: int | None = None
 
         # make a grid layout of 13x11ish
         # grid layout (rowstart, colstart, spanrows, spancols)
@@ -520,15 +624,51 @@ class HomePage(QWidget):
         for row, telemetryCard in enumerate(self.driverTelemetryCards, start=4):
             gridLayout.addWidget(telemetryCard, row, 0, 1, 4)
         self.focusDriverVM.currentDataChanged.connect(self.updateFocusedDriverTelemetry)
+        self.driverSimFrame.raceSimCanvas.predictedPositionsChanged.connect(
+            self.refreshFocusedDriverPredictionPositions
+        )
         # NOTE: this should not control this, make playControls fetch this on init call the playControlsVM to fetch the race duration
         self.playControlsController.fetchRaceDuration(
             self.sessionSelectorController.currentSessionID
         )
 
     def updateFocusedDriverTelemetry(self, currentData: list[dict]) -> None:
+        session_id = self.sessionSelectorController.currentSessionID
+        if session_id != self.focusDriverNameCacheSessionID:
+            self.focusDriverNameCache.clear()
+            self.focusDriverNameCacheSessionID = session_id
+        predicted_positions = self.driverSimFrame.raceSimCanvas.predictedPositions
+
         for index, telemetryCard in enumerate(self.driverTelemetryCards):
             data = currentData[index] if index < len(currentData) else None
+            if data:
+                data = dict(data)
+                driver_code = str(data.get("driver_code") or "").strip().upper()
+                if driver_code:
+                    full_name = self.focusDriverNameCache.get(driver_code)
+                    if full_name is None:
+                        name_row = (
+                            self.focusDriverVM.dbHandler.getDriverName(
+                                driver_code,
+                                session_id,
+                            )
+                            if session_id > 0
+                            else None
+                        )
+                        full_name = (
+                            str(name_row[0])
+                            if name_row and name_row[0]
+                            else driver_code
+                        )
+                        self.focusDriverNameCache[driver_code] = full_name
+                    data["driver_full_name"] = full_name
+                    data["predicted_finish_position"] = predicted_positions.get(
+                        driver_code
+                    )
             telemetryCard.updateTelemetry(data)
+
+    def refreshFocusedDriverPredictionPositions(self, _positions: dict) -> None:
+        self.updateFocusedDriverTelemetry(self.focusDriverVM.currentData)
 
 
 class DriverSIM(Card):
@@ -561,15 +701,21 @@ class DriverSIM(Card):
         """)
         # self.setStyleSheet(f"background-color: {theme.info}")
         layout = QVBoxLayout(self)
-        layout.setSpacing(0)
-        # create the track status card that will sit inside of the race sim
-        # create the playcontrols that will sit at the bottom row of the race sim
+        layout.setContentsMargins(padding, padding, padding, padding)
+        layout.setSpacing(8)
         self.playControlsUI = PlayControlsUI(playControlsController)
-        # this will hold the simulated race
+        self.weatherVM = WeatherVM(playControlsController, sessionSelectorVM)
+        self.infoBar = SimulationInfoBar(
+            trackStatus,
+            self.raceSimCanvas,
+            self.weatherVM,
+        )
+        layout.addWidget(
+            self.infoBar,
+            0,
+            Qt.AlignmentFlag.AlignHCenter,
+        )
         layout.addWidget(self.raceSimCanvas, 1)
-        self.trackStatusCard = TrackStatusCard(trackStatus)
-        self.trackStatusCard.setParent(self)
-        self.trackStatusCard.raise_()
         layout.addWidget(self.playControlsUI)
 
 
@@ -722,11 +868,20 @@ class DriverStandings(Card):
         super().__init__()
         self.driverStandingsVM = driverStandingsVM
         layout = QVBoxLayout(self)
+        titleLayout = QHBoxLayout()
         title = QLabel("Driver Standings")
         title.setStyleSheet(
             f"background: transparent; color: {theme.primaryText}; font-weight: bold;"
         )
-        layout.addWidget(title)
+        titleLayout.addWidget(title)
+
+        self.lapProgressLabel = QLabel(self.driverStandingsVM.lapProgress)
+        self.lapProgressLabel.setStyleSheet(
+            f"background: transparent; color: {theme.secondaryText};"
+        )
+        titleLayout.addWidget(self.lapProgressLabel)
+        titleLayout.addStretch()
+        layout.addLayout(titleLayout)
 
         self.standingsList = QVBoxLayout()
         self.standingsList.setContentsMargins(0, 0, 0, 0)
@@ -744,8 +899,12 @@ class DriverStandings(Card):
 
         self._showEmptyState()
         self.driverStandingsVM.standings_changed.connect(self.standingsBuilder)
+        self.driverStandingsVM.sessionSelectorVM.currentSessionIDChanged.connect(
+            lambda _sessionID: self._updateLapProgress()
+        )
 
     def standingsBuilder(self, standingsList: list):
+        self._updateLapProgress()
         self._clearStandings()
         if not standingsList:
             self._showEmptyState()
@@ -776,6 +935,9 @@ class DriverStandings(Card):
             )
             self.standingsList.addWidget(driverCard)
         self.standingsList.addStretch()
+
+    def _updateLapProgress(self) -> None:
+        self.lapProgressLabel.setText(self.driverStandingsVM.lapProgress)
 
     def _clearStandings(self) -> None:
         while self.standingsList.count():
@@ -895,38 +1057,50 @@ class DriverRow(QHBoxLayout):
 
         self.setSpacing(padding)
 
-        self.driverBadge = QLabel("No Driver")
-        self.driverBadge.setStyleSheet(
-            f"""
-            background-color: {theme.success};
-            color: #0B0E14;
-            font-size: 12px;
-            font-weight: bold;
-            padding: 4px 12px;
-            border-radius: 6px;
-            """
+        self.driverInfoCard = QWidget()
+        self.driverInfoCard.setMinimumWidth(140)
+        self.driverInfoCard.setMaximumWidth(220)
+        self.driverInfoCard.setStyleSheet(
+            f"background-color: {theme.success}; border-radius: 6px;"
         )
-
-        self.competitorLabel = QLabel("Closest Competitor| --")
-        self.competitorLabel.setStyleSheet(
-            f"""
-            background-color: transparent;
-            color: {theme.secondaryText};
-            font-size: 12px;
-            padding: 4px 12px;
-            border: 1px solid {theme.info};
-            border-radius: 6px;
-            """
+        driverInfoLayout = QVBoxLayout(self.driverInfoCard)
+        driverInfoLayout.setContentsMargins(10, 4, 10, 4)
+        driverInfoLayout.setSpacing(0)
+        self.driverNameLabel = QLabel("No Driver")
+        self.driverNameLabel.setWordWrap(True)
+        self.driverNameLabel.setStyleSheet(
+            "background: transparent; color: #0B0E14; font-size: 12px; font-weight: bold;"
         )
+        self.driverPredictionLabel = QLabel("Predicted finish: --")
+        self.driverPredictionLabel.setStyleSheet(
+            "background: transparent; color: #0B0E14; font-size: 9px;"
+        )
+        driverInfoLayout.addWidget(self.driverNameLabel)
+        driverInfoLayout.addWidget(self.driverPredictionLabel)
 
-        self.addWidget(self.driverBadge)
-        self.addWidget(self.competitorLabel)
+        self.addWidget(self.driverInfoCard)
         self.fastestLap = self.__lapBlock("Fastest Lap")
         self.currentLapTime = self.__lapBlock("Current Lap")
         # NOTE is this the best way to build this out?
         self.addLayout(self.fastestLap[0])
         self.addLayout(self.currentLapTime[0])
         self.addStretch()
+
+    def setDriverInfo(
+        self,
+        driver_code: str,
+        full_name: str,
+        predicted_position: int | None,
+    ) -> None:
+        self.driverNameLabel.setText(full_name or driver_code or "No Driver")
+        self.driverPredictionLabel.setText(
+            f"Predicted finish: P{predicted_position}"
+            if predicted_position is not None
+            else "Predicted finish: --"
+        )
+        self.driverInfoCard.setToolTip(
+            f"{driver_code} · {full_name or 'No Driver'}"
+        )
 
     # builder for the lap data in driver telem top right side
     def __lapBlock(
@@ -981,7 +1155,6 @@ class DriverTelemetry(Card):
 
     def __init__(self):
         super().__init__()
-        self.setMaximumHeight(100)
         layout = QVBoxLayout(self)
 
         self.driverRow = DriverRow()
@@ -1005,8 +1178,9 @@ class DriverTelemetry(Card):
 
     def updateTelemetry(self, data: dict | None) -> None:
         if not data:
-            self.driverRow.driverBadge.setText("No Driver")
-            self.driverRow.competitorLabel.setText("Closest Competitor | --")
+            self.driverRow.setDriverInfo("", "No Driver", None)
+            self.driverRow.fastestLap[1].setText("--")
+            self.driverRow.currentLapTime[1].setText("--")
             self.dataRow.speedCard.setValue("--")
             self.dataRow.gearCard.setValue("--")
             self.dataRow.rpmCard.setValue("--")
@@ -1016,11 +1190,16 @@ class DriverTelemetry(Card):
             return
 
         driverCode = data.get("driver_code") or "Unknown Driver"
-        self.driverRow.driverBadge.setText(str(driverCode))
-        distance = data.get("distance_to_driver_ahead")
-        self.driverRow.competitorLabel.setText(
-            "Closest Competitor | "
-            + (f"{distance:.1f}" if isinstance(distance, (int, float)) else "--")
+        self.driverRow.setDriverInfo(
+            str(driverCode),
+            str(data.get("driver_full_name") or driverCode),
+            data.get("predicted_finish_position"),
+        )
+        self.driverRow.fastestLap[1].setText(
+            self._formatLapTime(data.get("fastest_lap_seconds"))
+        )
+        self.driverRow.currentLapTime[1].setText(
+            self._formatLapTime(data.get("current_lap_seconds"))
         )
         self.dataRow.speedCard.setValue(self._formatValue(data.get("speed")))
         self.dataRow.gearCard.setValue(self._formatValue(data.get("gear")))
@@ -1044,6 +1223,17 @@ class DriverTelemetry(Card):
         if isinstance(value, float):
             return f"{value:.0f}"
         return str(value)
+
+    @staticmethod
+    def _formatLapTime(value) -> str:
+        if (
+            not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            return "--"
+        minutes, seconds = divmod(int(value + 0.5), 60)
+        return f"{minutes}:{seconds:02d}"
 
 
 class SessionSelector(Card):

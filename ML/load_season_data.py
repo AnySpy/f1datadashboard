@@ -43,16 +43,13 @@ def already_loaded(year: int, event_name: str, db_path: str = DB_PATH) -> bool:
 
 
 def light_session(year: int, rnd: int):
-    """Load a race WITHOUT car telemetry (~80 MB per race we never store).
+    """Load a race without car telemetry (~80 MB per race we never store).
 
-    load_session_into_db() only uses laps, results, weather, track status and
-    session status -- none of which need telemetry. It calls session.load()
-    itself (which would download telemetry), so after our light load we make
-    that second call a no-op.
+    The corresponding database import must pass include_telemetry=False so it
+    doesn't request telemetry after this lightweight load.
     """
     session = fastf1.get_session(year, rnd, "R")
     session.load(laps=True, telemetry=False, weather=True, messages=True)
-    session.load = lambda *args, **kwargs: None
     return session
 
 
@@ -71,7 +68,11 @@ def load_seasons(years: list[int], db_path: str = DB_PATH) -> None:
                 continue
             print(f"\n=== {year} round {rnd}: {name} ===", flush=True)
             try:
-                load_session_into_db(light_session(year, rnd), db_path)
+                load_session_into_db(
+                    light_session(year, rnd),
+                    db_path,
+                    include_telemetry=False,
+                )
                 loaded += 1
             except Exception as e:  # keep going -- one bad race shouldn't stop the run
                 print(
